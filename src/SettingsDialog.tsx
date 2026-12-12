@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { playSound, SOUNDS, type SoundId } from "./sound";
 import { api, errText } from "./api";
 import { AddressBook } from "./AddressBook";
@@ -47,18 +47,60 @@ interface Props {
   onLockIdle: (n: number) => void;
 }
 
+// Kategorie w bocznym pasku. Ikony to proste ścieżki SVG (24×24, sam obrys), kolor bierze się z motywu.
 const TABS = [
-  { id: "general", label: "Ogólne" },
-  { id: "accounts", label: "Konta" },
-  { id: "mail", label: "Poczta" },
-  { id: "spam", label: "Filtr spamu" },
-  { id: "security", label: "Bezpieczeństwo" },
-  { id: "pgp", label: "Szyfrowanie OpenPGP" },
-  { id: "shortcuts", label: "Skróty" },
-  { id: "updates", label: "Aktualizacje" },
-  { id: "log", label: "Dziennik" },
+  { id: "general", label: "Wygląd", icon: "M12 3a9 9 0 1 0 0 18c1 0 1.5-.7 1.5-1.5 0-1.2-1-1.5-1-2.5S13.3 15 14.5 15H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8zM7.5 11h.01M10 7.5h.01M14.5 7.5h.01" },
+  { id: "notify", label: "Powiadomienia i tło", icon: "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10 21h4" },
+  { id: "accounts", label: "Konta", icon: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8M4 21c0-4 4-6 8-6s8 2 8 6" },
+  { id: "mail", label: "Poczta", icon: "M3 6h18v12H3zM3 7l9 7 9-7" },
+  { id: "contacts", label: "Książka adresów", icon: "M5 3h13v18H5zM3 7h4M3 12h4M3 17h4M11.5 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4M8.5 16c0-1.7 1.4-3 3-3s3 1.3 3 3" },
+  { id: "translate", label: "Tłumacz", icon: "M4 5h8M8 3v2M6 5c0 4 3 7 6 8M10 5c0 4-3 7-6 8M13 21l4-9 4 9M14.5 18h5" },
+  { id: "weather", label: "Pogoda", icon: "M7 18h10a4 4 0 0 0 0-8 6 6 0 0 0-11.5 1.5A3.3 3.3 0 0 0 7 18z" },
+  { id: "spam", label: "Filtr spamu", icon: "M12 3l9 16H3zM12 10v4M12 17h.01" },
+  { id: "security", label: "Bezpieczeństwo", icon: "M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4M12 15v2" },
+  { id: "pgp", label: "Szyfrowanie OpenPGP", icon: "M15 3a6 6 0 1 0 0 12 6 6 0 0 0 0-12M10.5 13.5 3 21M6 18l2 2M15 7.5h.01" },
+  { id: "shortcuts", label: "Skróty klawiszowe", icon: "M3 6h18v12H3zM7 10h.01M11 10h.01M15 10h.01M7 14h10" },
+  { id: "backup", label: "Kopia zapasowa", icon: "M5 3h11l3 3v15H5zM8 3v5h7V3M8 21v-7h8v7" },
+  { id: "updates", label: "Aktualizacje", icon: "M3 12a9 9 0 1 0 3-6.7M3 4v5h5" },
+  { id: "log", label: "Dziennik", icon: "M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
+const TAB_KEY = "rm.settingsTab";
+const isTab = (v: unknown): v is Tab => TABS.some((t) => t.id === v);
+
+function TabIcon({ d }: { d: string }) {
+  return <svg className="set-ico" viewBox="0 0 24 24" aria-hidden="true"><path d={d} /></svg>;
+}
+
+/** Karta z nagłówkiem – grupuje powiązane opcje, żeby długie zakładki dało się szybko przejrzeć. */
+function Card({ title, solo, children }: { title?: string; solo?: boolean; children: ReactNode }) {
+  return (
+    <section className={"set-card" + (solo ? " solo" : "")}>
+      {title && <h4 className="set-card-title">{title}</h4>}
+      {children}
+    </section>
+  );
+}
+
+/** Wiersz „etykieta – kontrolka”. Na szerokim oknie w dwóch kolumnach, na wąskim jedno pod drugim. */
+function Row({ id, label, children }: { id: string; label: string; children: ReactNode }) {
+  return (
+    <div className="set-row">
+      <label htmlFor={id}>{label}</label>
+      <div className="set-ctl">{children}</div>
+    </div>
+  );
+}
+
+/** Pole wyboru z opisem, który ładnie się zawija. */
+function Check({ checked, disabled, onChange, children }: { checked: boolean; disabled?: boolean; onChange: (on: boolean) => void; children: ReactNode }) {
+  return (
+    <label className={"set-check" + (disabled ? " off" : "")}>
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+      <span>{children}</span>
+    </label>
+  );
+}
 
 /** Dziennik zdarzeń z bieżącej sesji (tylko w pamięci) – do diagnozy, gdy coś nie działa. */
 function LogView() {
@@ -110,7 +152,6 @@ function TranslateSettings() {
   };
   return (
     <>
-      <h4>Tłumacz (angielski → polski)</h4>
       <label className="spam-opt">
         <input type="checkbox" checked={consent?.enabled ?? true}
           onChange={(e) => { api.translateSetEnabled(e.target.checked).then(setConsent).catch((er) => setNote(errText(er))); }} />
@@ -209,7 +250,7 @@ function KeyEditor({ onChanged }: { onChanged: () => void }) {
 }
 
 export function SettingsDialog(p: Props) {
-  const [tab, setTab] = useState<Tab>("general");
+  const [tab, setTabState] = useState<Tab>(() => { try { const v = localStorage.getItem(TAB_KEY); return isTab(v) ? v : "general"; } catch { return "general"; } });
   const [msg, setMsg] = useState<string | null>(null);
   const [confirmRollback, setConfirmRollback] = useState(false);
   const [confirmOut, setConfirmOut] = useState<string | null>(null);
@@ -218,12 +259,41 @@ export function SettingsDialog(p: Props) {
   const [labels, setLabelsState] = useState(getLabels);
   const [trayOk, setTrayOk] = useState<boolean | null>(null);
   const [closeMode, setCloseMode] = useState<string>(() => { try { return localStorage.getItem("rm.closemode") === "taskbar" ? "taskbar" : "tray"; } catch { return "tray"; } });
+  const setTab = (t: Tab) => {
+    setTabState(t);
+    setMsg(null);
+    try { localStorage.setItem(TAB_KEY, t); } catch { /* pamięć niedostępna */ }
+  };
   const pickCloseMode = (m: string) => {
     setCloseMode(m);
     try { localStorage.setItem("rm.closemode", m); } catch { /* pamięć niedostępna */ }
     void api.setCloseMinimize(m === "taskbar").catch(() => undefined);
   };
   useEffect(() => { void api.backgroundState().then(setTrayOk).catch(() => setTrayOk(null)); }, []);
+  // Esc zamyka ustawienia – chyba że na wierzchu jest inne okno (np. potwierdzenie z modułu PGP albo kopii zapasowej).
+  // Edytor skrótów przechwytuje Esc wcześniej (w fazie capture), więc anulowanie zmiany klawisza nie zamyka okna.
+  const { onClose } = p;
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const backs = document.querySelectorAll(".modal-back");
+      if (backs.length && !backs[backs.length - 1].classList.contains("settings-back")) return;
+      e.preventDefault();
+      onClose();
+    };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [onClose]);
+  // Strzałki góra/dół (lub lewo/prawo w wąskim widoku) przełączają kategorie, gdy fokus jest na liście kategorii.
+  const navKey = (e: ReactKeyboardEvent) => {
+    const d = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : e.key === "ArrowUp" || e.key === "ArrowLeft" ? -1 : 0;
+    if (!d) return;
+    e.preventDefault();
+    const i = TABS.findIndex((t) => t.id === tab);
+    const next = TABS[(i + d + TABS.length) % TABS.length];
+    setTab(next.id);
+    document.getElementById("set-tab-" + next.id)?.focus();
+  };
   const test = async () => {
     setMsg(null);
     try {
@@ -242,153 +312,162 @@ export function SettingsDialog(p: Props) {
     ) : (
       <button className="small" onClick={() => setConfirmOut(key)}>Wyloguj</button>
     );
+  const current = TABS.find((t) => t.id === tab) ?? TABS[0];
   return (
-    <div className="modal-back" role="dialog" aria-modal="true" aria-label="Ustawienia">
+    <div className="modal-back settings-back" role="dialog" aria-modal="true" aria-label="Ustawienia"
+      onMouseDown={(e) => { if (e.target === e.currentTarget) p.onClose(); }}>
       <div className="modal settings-modal">
-        <h3>Ustawienia</h3>
+        <header className="set-head">
+          <h3>Ustawienia</h3>
+          <button className="set-close" onClick={p.onClose} title="Zamknij (Esc)" aria-label="Zamknij ustawienia">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+          </button>
+        </header>
         <div className="settings-cols">
-          <nav className="settings-tabs" aria-label="Kategorie ustawień">
+          <nav className="settings-tabs" aria-label="Kategorie ustawień" role="tablist" aria-orientation="vertical" onKeyDown={navKey}>
             {TABS.map((t) => (
-              <button key={t.id} className={"linklike plain" + (t.id === tab ? " active" : "")}
-                aria-current={t.id === tab} onClick={() => { setTab(t.id); setMsg(null); }}>{t.label}</button>
+              <button key={t.id} id={"set-tab-" + t.id} role="tab" aria-selected={t.id === tab} tabIndex={t.id === tab ? 0 : -1}
+                className={"set-tab" + (t.id === tab ? " active" : "")} title={t.label} onClick={() => setTab(t.id)}>
+                <TabIcon d={t.icon} />
+                <span>{t.label}</span>
+              </button>
             ))}
           </nav>
-          <div className="settings-body">
+          <div className="settings-body" role="tabpanel" aria-labelledby={"set-tab-" + tab} key={tab}>
+            <h3 className="set-title">{current.label}</h3>
             {tab === "general" && (
               <>
-                <div className="check sound-row">
-                  <label htmlFor="theme-pick">Motyw</label>
-                  <select id="theme-pick" value={p.theme} onChange={(e) => p.onTheme(isThemeId(e.target.value) ? e.target.value : "auto")}>
-                    {THEMES.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
-                  </select>
-                </div>
-                <div className="check sound-row">
-                  <label htmlFor="scale-pick">Skala interfejsu</label>
-                  <select id="scale-pick" value={scale} onChange={(e) => { const n = Number(e.target.value); setScaleState(n); setScale(n); }}>
-                    {SCALES.map((s) => <option key={s} value={s}>{Math.round(s * 100)}%</option>)}
-                  </select>
-                </div>
-                <div className="check sound-row">
-                  <label htmlFor="undo-pick">Cofnięcie wysyłki (czas na rozmyślenie)</label>
-                  <select id="undo-pick" value={undo} onChange={(e) => { const n = Number(e.target.value); setUndoState(n); setUndo(n); }}>
-                    {UNDO_DELAYS.map((s) => <option key={s} value={s}>{s === 0 ? "wyłączone" : s + " s"}</option>)}
-                  </select>
-                </div>
-                <label className="check">
-                  <input type="checkbox" checked={labels} onChange={(e) => { setLabelsState(e.target.checked); setLabels(e.target.checked); }} />
-                  Podpisy pod ikonami (wygodne na ekranie dotykowym)
-                </label>
-                <label className="check">
-                  <input type="checkbox" checked={p.notify} onChange={(e) => p.onNotify(e.target.checked)} />
-                  Powiadomienia pulpitowe o nowych wiadomościach
-                </label>
-                <label className="check">
-                  <input type="checkbox" checked={p.content} disabled={!p.notify} onChange={(e) => p.onContent(e.target.checked)} />
-                  Pokazuj w powiadomieniu nadawcę i temat
-                </label>
-                <label className="check">
-                  <input type="checkbox" checked={p.activeOnly} onChange={(e) => p.onActiveOnly(e.target.checked)} />
-                  Gdy okno jest otwarte, sprawdzaj pocztę tylko na koncie, na którym pracuję (w zasobniku sprawdzane są wszystkie konta)
-                </label>
-                <label className="check">
-                  <input type="checkbox" checked={p.background} onChange={(e) => p.onBackground(e.target.checked)} />
-                  Po zamknięciu okna zostaw RustMail w tle (ikona w zasobniku)
-                </label>
-                {p.background && (
-                  <div className="check sound-row">
-                    <label htmlFor="close-mode">Po zamknięciu okna</label>
-                    <select id="close-mode" value={closeMode} onChange={(e) => pickCloseMode(e.target.value)}>
-                      <option value="tray">schowaj do zasobnika</option>
-                      <option value="taskbar">zminimalizuj do paska zadań</option>
+                <Card title="Motyw i rozmiar">
+                  <Row id="theme-pick" label="Motyw">
+                    <select id="theme-pick" value={p.theme} onChange={(e) => p.onTheme(isThemeId(e.target.value) ? e.target.value : "auto")}>
+                      {THEMES.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
                     </select>
+                  </Row>
+                  <Row id="scale-pick" label="Skala interfejsu">
+                    <select id="scale-pick" value={scale} onChange={(e) => { const n = Number(e.target.value); setScaleState(n); setScale(n); }}>
+                      {SCALES.map((s) => <option key={s} value={s}>{Math.round(s * 100)}%</option>)}
+                    </select>
+                  </Row>
+                  <Check checked={labels} onChange={(on) => { setLabelsState(on); setLabels(on); }}>
+                    Podpisy pod ikonami <span className="hint">(wygodne na ekranie dotykowym)</span>
+                  </Check>
+                </Card>
+                <Card title="Wysyłanie">
+                  <Row id="undo-pick" label="Cofnięcie wysyłki (czas na rozmyślenie)">
+                    <select id="undo-pick" value={undo} onChange={(e) => { const n = Number(e.target.value); setUndoState(n); setUndo(n); }}>
+                      {UNDO_DELAYS.map((s) => <option key={s} value={s}>{s === 0 ? "wyłączone" : s + " s"}</option>)}
+                    </select>
+                  </Row>
+                </Card>
+              </>
+            )}
+            {tab === "notify" && (
+              <>
+                <Card title="Powiadomienia">
+                  <Check checked={p.notify} onChange={p.onNotify}>Powiadomienia pulpitowe o nowych wiadomościach</Check>
+                  <Check checked={p.content} disabled={!p.notify} onChange={p.onContent}>Pokazuj w powiadomieniu nadawcę i temat</Check>
+                  <Row id="sound-pick" label="Dźwięk nowej wiadomości">
+                    <select id="sound-pick" value={p.sound} onChange={(e) => { const s = e.target.value as SoundId; p.onSound(s); playSound(s); }}>
+                      {SOUNDS.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                    </select>
+                    <button type="button" className="small" disabled={p.sound === "off"} onClick={() => playSound(p.sound)}>Odtwórz</button>
+                  </Row>
+                  <div className="modal-actions wrap">
+                    <button disabled={!p.notify} onClick={() => void test()}>Wyślij próbne powiadomienie</button>
                   </div>
-                )}
-                {p.background && (
-                  <div className="check">
-                    <button type="button" onClick={() => void api.quitApp()}>Zakończ program całkowicie</button>
-                  </div>
-                )}
-                {p.background && closeMode === "tray" && (
-                  <p className="hint">Lewy przycisk na ikonie RustMail w zasobniku otwiera okno, a prawy pokazuje menu: „Pokaż RustMail” i „Zakończ całkowicie”. Jeśli ikona w zasobniku nie reaguje, przypięta ikona w pasku zadań też otwiera okno, albo wybierz zminimalizowanie do paska zadań.</p>
-                )}
-                {p.background && trayOk === false && closeMode === "tray" && (
-                  <p className="hint">Ikona w zasobniku nie jest dostępna w tym środowisku, więc zamknięcie okna zamknie program.</p>
-                )}
-                <div className="check sound-row">
-                  <label htmlFor="sound-pick">Dźwięk nowej wiadomości</label>
-                  <select id="sound-pick" value={p.sound} onChange={(e) => { const s = e.target.value as SoundId; p.onSound(s); playSound(s); }}>
-                    {SOUNDS.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
-                  </select>
-                  <button type="button" disabled={p.sound === "off"} onClick={() => playSound(p.sound)}>Odtwórz</button>
-                </div>
-                <p className="hint">
-                  Powiadomienie pokazuje nadawcę i temat (bez tej opcji tylko informację, że przyszła nowa poczta). Treść wiadomości z ostrzeżeniem nigdy nie jest pokazywana.
-                  Poczta jest sprawdzana co minutę, także gdy aplikacja działa w tle (w zasobniku, po zamknięciu okna). Aby zakończyć program całkiem, wybierz „Zakończ RustMail” z menu ikony w zasobniku.
-                  Powiadomienia wymagają programu
-                  <code> notify-send</code> w systemie. Wiadomość, która dojdzie do już nieprzeczytanego wątku, nie wywoła powiadomienia.
-                </p>
-                <div className="modal-actions">
-                  <button disabled={!p.notify} onClick={() => void test()}>Wyślij próbne powiadomienie</button>
-                </div>
-                <TranslateSettings />
+                  {msg && <p className="hint" role="status">{msg}</p>}
+                  <p className="hint">
+                    Powiadomienie pokazuje nadawcę i temat (bez tej opcji tylko informację, że przyszła nowa poczta). Treść wiadomości z ostrzeżeniem nigdy nie jest pokazywana.
+                    Powiadomienia wymagają programu <code>notify-send</code> w systemie. Wiadomość, która dojdzie do już nieprzeczytanego wątku, nie wywoła powiadomienia.
+                  </p>
+                </Card>
+                <Card title="Sprawdzanie poczty i praca w tle">
+                  <Check checked={p.activeOnly} onChange={p.onActiveOnly}>
+                    Gdy okno jest otwarte, sprawdzaj pocztę tylko na koncie, na którym pracuję <span className="hint">(w zasobniku sprawdzane są wszystkie konta)</span>
+                  </Check>
+                  <Check checked={p.background} onChange={p.onBackground}>Po zamknięciu okna zostaw RustMail w tle (ikona w zasobniku)</Check>
+                  {p.background && (
+                    <>
+                      <Row id="close-mode" label="Po zamknięciu okna">
+                        <select id="close-mode" value={closeMode} onChange={(e) => pickCloseMode(e.target.value)}>
+                          <option value="tray">schowaj do zasobnika</option>
+                          <option value="taskbar">zminimalizuj do paska zadań</option>
+                        </select>
+                      </Row>
+                      <div className="modal-actions wrap">
+                        <button type="button" onClick={() => void api.quitApp()}>Zakończ program całkowicie</button>
+                      </div>
+                      {closeMode === "tray" && (
+                        <p className="hint">Lewy przycisk na ikonie RustMail w zasobniku otwiera okno, a prawy pokazuje menu: „Pokaż RustMail” i „Zakończ całkowicie”. Jeśli ikona w zasobniku nie reaguje, przypięta ikona w pasku zadań też otwiera okno, albo wybierz zminimalizowanie do paska zadań.</p>
+                      )}
+                      {trayOk === false && closeMode === "tray" && (
+                        <p className="hint">Ikona w zasobniku nie jest dostępna w tym środowisku, więc zamknięcie okna zamknie program.</p>
+                      )}
+                    </>
+                  )}
+                  <p className="hint">Poczta jest sprawdzana co minutę, także gdy aplikacja działa w tle (w zasobniku, po zamknięciu okna).</p>
+                </Card>
               </>
             )}
             {tab === "accounts" && (
               <>
-                <p className="hint">Zalogowane konta:</p>
-                <ul className="acc-list">
-                  {p.gmail.map((a) => (
-                    <li key={"g" + a.email}>
-                      {a.email} <span className="hint">(Gmail)</span>{" "}
-                      {a.active ? out("g" + a.email, p.onSignOut) : <span className="hint">– aby wylogować, przełącz się na to konto</span>}
-                    </li>
-                  ))}
-                  {p.imap.map((a) => (
-                    <li key={"i" + a.email}>
-                      {a.email} <span className="hint">(WP / IMAP)</span>{" "}
-                      {out("i" + a.email, () => p.onSignOutImap(a.email))}
-                    </li>
-                  ))}
-                  {p.gmail.length + p.imap.length === 0 && <li className="hint">Brak zalogowanych kont.</li>}
-                </ul>
-                <div className="settings-list">
-                  <button disabled={p.busy} onClick={() => p.onOpen("addGmail")}>+ Dodaj konto Gmail…</button>
-                  <button onClick={() => p.onOpen("addImap")}>+ Dodaj konto WP / inne IMAP…</button>
-                </div>
-                <p className="hint">Wylogowanie usuwa z tego komputera zapisane dane logowania do konta. Wiadomości na serwerze zostają.</p>
+                <Card title="Zalogowane konta">
+                  <ul className="set-acc">
+                    {p.gmail.map((a) => (
+                      <li key={"g" + a.email}>
+                        <span className="set-acc-name"><strong>{a.email}</strong> <span className="hint">Gmail</span></span>
+                        <span className="set-acc-act">{a.active ? out("g" + a.email, p.onSignOut) : <span className="hint">aby wylogować, przełącz się na to konto</span>}</span>
+                      </li>
+                    ))}
+                    {p.imap.map((a) => (
+                      <li key={"i" + a.email}>
+                        <span className="set-acc-name"><strong>{a.email}</strong> <span className="hint">WP / IMAP</span></span>
+                        <span className="set-acc-act">{out("i" + a.email, () => p.onSignOutImap(a.email))}</span>
+                      </li>
+                    ))}
+                    {p.gmail.length + p.imap.length === 0 && <li className="hint">Brak zalogowanych kont.</li>}
+                  </ul>
+                  <p className="hint">Wylogowanie usuwa z tego komputera zapisane dane logowania do konta. Wiadomości na serwerze zostają.</p>
+                </Card>
+                <Card title="Dodaj konto">
+                  <div className="set-grid">
+                    <button className="set-tile" disabled={p.busy} onClick={() => p.onOpen("addGmail")}>+ Konto Gmail…</button>
+                    <button className="set-tile" onClick={() => p.onOpen("addImap")}>+ Konto WP / inne IMAP…</button>
+                  </div>
+                </Card>
               </>
             )}
             {tab === "mail" && (
-              <div className="settings-list">
-                <button onClick={() => p.onOpen("signature")}>Podpis…</button>
-                <button onClick={() => p.onOpen("senders")}>Listy nadawców…</button>
-                <button onClick={() => p.onOpen("offline")}>Tryb offline…</button>
-                <button onClick={() => p.onOpen("import")}>Import poczty z pliku…</button>
-                <AddressBook />
-                <Rules />
-                <Templates />
-                <WeatherSettings />
-                <Backup />
-              </div>
+              <>
+                <Card title="Ustawienia poczty">
+                  <div className="set-grid">
+                    <button className="set-tile" onClick={() => p.onOpen("signature")}>Podpis…</button>
+                    <button className="set-tile" onClick={() => p.onOpen("senders")}>Listy nadawców…</button>
+                    <button className="set-tile" onClick={() => p.onOpen("offline")}>Tryb offline…</button>
+                    <button className="set-tile" onClick={() => p.onOpen("import")}>Import poczty z pliku…</button>
+                  </div>
+                </Card>
+                <Card><Rules /></Card>
+                <Card><Templates /></Card>
+              </>
             )}
+            {tab === "contacts" && <Card solo><AddressBook /></Card>}
+            {tab === "translate" && <Card title="Angielski → polski"><TranslateSettings /></Card>}
+            {tab === "weather" && <Card solo><WeatherSettings /></Card>}
             {tab === "spam" && (
-              <>
+              <Card>
                 <p className="hint">Automatyczne wykrywanie spamu: tryb działania, silniki, listy złośliwych domen i historia decyzji filtra.</p>
-                <div className="modal-actions"><button className="primary" onClick={() => p.onOpen("spam")}>Otwórz ustawienia filtra spamu…</button></div>
-              </>
+                <div className="modal-actions wrap"><button className="primary" onClick={() => p.onOpen("spam")}>Otwórz ustawienia filtra spamu…</button></div>
+              </Card>
             )}
-            {tab === "shortcuts" && (
-              <>
-                <KeyEditor onChanged={p.onKeysChanged} />
-              </>
-            )}
+            {tab === "security" && <Card><LockSettings idle={p.lockIdle} onIdle={p.onLockIdle} /></Card>}
+            {tab === "pgp" && <Card><PgpSettings accounts={[...p.gmail.map((a) => a.email), ...p.imap.map((a) => a.email)]} /></Card>}
+            {tab === "shortcuts" && <Card><KeyEditor onChanged={p.onKeysChanged} /></Card>}
+            {tab === "backup" && <Card><Backup /></Card>}
             {tab === "updates" && (
-              <>
-                <label className="check">
-                  <input type="checkbox" checked={p.autoUpdate} onChange={(e) => p.onAutoUpdate(e.target.checked)} />
-                  Sprawdzaj aktualizacje automatycznie
-                </label>
-                <div className="modal-actions">
+              <Card>
+                <Check checked={p.autoUpdate} onChange={p.onAutoUpdate}>Sprawdzaj aktualizacje automatycznie</Check>
+                <div className="modal-actions wrap">
                   <button onClick={p.onCheckUpdate}>Sprawdź aktualizację teraz</button>
                   {p.hasPrevious && (confirmRollback ? (
                     <button className="warn" onClick={() => { setConfirmRollback(false); p.onRollback(); }}>Na pewno? Kliknij ponownie</button>
@@ -396,16 +475,10 @@ export function SettingsDialog(p: Props) {
                     <button onClick={() => setConfirmRollback(true)}>Przywróć poprzednią wersję</button>
                   ))}
                 </div>
-              </>
+              </Card>
             )}
-            {tab === "security" && <LockSettings idle={p.lockIdle} onIdle={p.onLockIdle} />}
-            {tab === "pgp" && <PgpSettings accounts={[...p.gmail.map((a) => a.email), ...p.imap.map((a) => a.email)]} />}
-            {tab === "log" && <LogView />}
-            {msg && <p className="hint" role="status">{msg}</p>}
+            {tab === "log" && <Card><LogView /></Card>}
           </div>
-        </div>
-        <div className="modal-actions">
-          <button className="primary" onClick={p.onClose}>Zamknij</button>
         </div>
       </div>
     </div>
