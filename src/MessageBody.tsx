@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { getReaderScale, readerVersion, stepReaderScale, subscribeReader, READER_SCALES } from "./readerPrefs";
 import { EmojiText } from "./EmojiText";
 import { api, errText } from "./api";
 import { analyzeLink, type LinkAnalysis } from "./linkCheck";
@@ -17,6 +18,26 @@ function loadTrusted(): string[] {
 }
 function saveTrusted(list: string[]) {
   try { localStorage.setItem(TRUST_KEY, JSON.stringify(list.slice(0, 500))); } catch { /* pamięć niedostępna */ }
+}
+
+/** A− / A+ dla tekstu wiadomości oraz (w ciemnym motywie) przełącznik oryginalnych kolorów maila HTML. */
+function ReaderTools({ orig, onOrig }: { orig?: boolean; onOrig?: () => void }) {
+  useSyncExternalStore(subscribeReader, readerVersion);
+  const s = getReaderScale();
+  return (
+    <span className="reader-tools">
+      {onOrig && (
+        <button className="linklike plain dark-toggle" onClick={onOrig} title="W ciemnym motywie treść maila jest przyciemniana">
+          {orig ? "Przyciemnij treść" : "Oryginalne kolory"}
+        </button>
+      )}
+      <span className="font-step" role="group" aria-label="Rozmiar tekstu wiadomości">
+        <button className="small" disabled={s <= READER_SCALES[0]} onClick={() => stepReaderScale(-1)} title="Mniejszy tekst wiadomości" aria-label="Mniejszy tekst wiadomości">A−</button>
+        <span className="font-pct">{Math.round(s * 100)}%</span>
+        <button className="small" disabled={s >= READER_SCALES[READER_SCALES.length - 1]} onClick={() => stepReaderScale(1)} title="Większy tekst wiadomości" aria-label="Większy tekst wiadomości">A+</button>
+      </span>
+    </span>
+  );
 }
 
 interface Pending extends LinkAnalysis {
@@ -42,6 +63,7 @@ function MessageContent({ m, strict }: { m: MessageView; strict: boolean }) {
   const [showQuote, setShowQuote] = useState(false);
   const [pending, setPending] = useState<Pending | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [orig, setOrig] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const allowImages = showImages || isTrusted;
 
@@ -105,7 +127,10 @@ function MessageContent({ m, strict }: { m: MessageView; strict: boolean }) {
   if (asText || !clean) {
     return (
       <>
-        {m.html && <button className="linklike plain textmode" onClick={() => setAsText(false)}>Pokaż sformatowaną wersję</button>}
+        <div className="mail-tools">
+          {m.html && <button className="linklike plain textmode" onClick={() => setAsText(false)}>Pokaż sformatowaną wersję</button>}
+          <ReaderTools />
+        </div>
         <p className="msg"><EmojiText text={(showQuote ? m.body : split.main) || "(brak treści tekstowej)"} /></p>
         {split.quoted && (
           <button className="linklike plain quote-toggle" onClick={() => setShowQuote((v) => !v)}>
@@ -120,6 +145,7 @@ function MessageContent({ m, strict }: { m: MessageView; strict: boolean }) {
     <>
       <div className="mail-tools">
         <button className="linklike plain" onClick={() => setAsText(true)}>Pokaż jako zwykły tekst</button>
+        <ReaderTools orig={orig} onOrig={() => setOrig((v) => !v)} />
       </div>
       {clean.hadQuote && (
         <button className="linklike plain quote-toggle" onClick={() => setShowQuote((v) => !v)}>
@@ -146,7 +172,7 @@ function MessageContent({ m, strict }: { m: MessageView; strict: boolean }) {
           </button>
         </p>
       )}
-      <div ref={box} className="mail-html" dangerouslySetInnerHTML={{ __html: clean.html }}
+      <div ref={box} className={"mail-html" + (orig ? " orig" : "")} dangerouslySetInnerHTML={{ __html: clean.html }}
         onClick={(e) => { if (onActivate(e.target)) e.preventDefault(); }}
         onKeyDown={(e) => { if (e.key === "Enter" && onActivate(e.target)) e.preventDefault(); }} />
       {pending && (

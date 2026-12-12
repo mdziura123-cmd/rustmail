@@ -41,7 +41,7 @@ import { SignatureDialog } from "./SignatureDialog";
 import { SpamDialog } from "./SpamDialog";
 import { ImportDialog } from "./ImportDialog";
 import { ImapLogin } from "./ImapLogin";
-import { ImapListPane, ImapReader, ImapSidebarNav, toView, useImapView } from "./ImapPanes";
+import { folderDisplay, ImapListPane, ImapReader, ImapSidebarNav, toView, useImapView } from "./ImapPanes";
 import { ReceiveButton } from "./ReceiveButton";
 import { buildForward, buildNew, buildReply, escapeHtml, replyTarget, type ComposeInit } from "./replyLogic";
 import { sanitizeHtml } from "./sanitize";
@@ -58,6 +58,9 @@ import Titlebar from "./Titlebar";
 import "./themes.css";
 import "./styles.css";
 import "./compose.css";
+import { printReader } from "./printing";
+import { QuickReply, quickHtml } from "./QuickReply";
+import { dragSource, dropTarget, RowActions, swipeRow, usePullRefresh, type DragMail, type RowAct } from "./rowExtras";
 
 type Theme = ThemeId;
 const LS = { theme: "rm.theme", left: "rm.left", mid: "rm.mid", auto: "rm.autoupdate", notify: "rm.notify", content: "rm.notifycontent", view: "rm.view", keys: "rm.keys", active: "rm.activeonly", bg: "rm.background" };
@@ -268,6 +271,9 @@ export default function App() {
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
       if (e.key === "Escape" && drawer && !document.querySelector(".modal-back")) { e.preventDefault(); setDrawer(false); return; }
+      // Ctrl+P drukuje otwartą wiadomość (gdy nic innego nie jest otwarte na wierzchu).
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "p" && !document.querySelector(".modal-back")
+        && document.querySelector(".reader .bubble, .reader .mail-html, .reader .msg")) { e.preventDefault(); void printReader(); return; }
       closeTopDialogOnEsc(e);
     };
     window.addEventListener("keydown", h);
@@ -479,13 +485,21 @@ export default function App() {
     const init = buildReply(detail.messages, detail.subject, email, all, sigFor("gmail"), detail.id);
     if (init) startCompose(init);
   };
-  const composeFromImap = (account: string, kind: "reply" | "replyAll" | "forward", m: ImapMsg) => {
+  const composeFromImap = (account: string, kind: "reply" | "replyAll" | "forward", m: ImapMsg, quick?: { text: string; send: boolean }) => {
     if (compose) { showToast("Najpierw zapisz lub zamknij redagowaną wiadomość."); return; }
     const v = toView(m);
     const init = kind === "forward"
       ? buildForward([v], m.subject, account, sigFor("imap:" + account), fmtFull)
       : buildReply([v], m.subject, account, kind === "replyAll", sigFor("imap:" + account), "");
-    if (init) startCompose(init, "imap:" + account);
+    if (!init) return;
+    startCompose(quick ? { ...init, html: quickHtml(quick.text) + init.html, autoSend: quick.send && Boolean(quick.text) } : init, "imap:" + account);
+  };
+  /** Szybka odpowiedź w wątku Gmaila: tekst trafia przed podpis, a wysyłka idzie zwykłą drogą okna pisania. */
+  const quickReplyGmail = (text: string, all: boolean, send: boolean) => {
+    if (!detail || !email) return;
+    if (compose) { showToast("Najpierw zapisz lub zamknij redagowaną wiadomość."); return; }
+    const init = buildReply(detail.messages, detail.subject, email, all, sigFor("gmail"), detail.id);
+    if (init) startCompose({ ...init, html: quickHtml(text) + init.html, autoSend: send && Boolean(text) });
   };
   /** Nowa wiadomość z gotowym adresem i tematem (np. wypisanie z listy przez e-mail). Nic nie wysyła się samo. */
   const composeTo = (from: string, to: string, subject: string, body: string) => {
@@ -1421,6 +1435,107 @@ export default function App() {
       senders={email ? [{ id: "gmail", label: email }, ...imapAccs.map((a) => ({ id: "imap:" + a.email, label: a.email }))] : undefined} />
   ) : null;
 
+  // ---------- Szybkie akcje, gesty i przeciąganie (Gmail) ----------
+  const gmailActs = (t: ThreadSummary): RowAct[] => {
+    const off = needsReauth;
+    const acts: RowAct[] = [];
+    if (folder === "inbox" || folder === "unread") acts.push({ icon: "archive", label: "Archiwizuj", disabled: off, onClick: () => void bulkRun("archive", [t.id]) });
+    acts.push(t.unread
+      ? { icon: "read", label: "Oznacz jako przeczytaną", disabled: off, onClick: () => void bulkRun("read", [t.id]) }
+      : { icon: "unread", label: "Oznacz jako nieprzeczytaną", disabled: off, onClick: () => void bulkRun("unread", [t.id]) });
+    acts.push({ icon: "star", label: t.starred ? "Usuń gwiazdkę" : "Dodaj gwiazdkę", disabled: off, onClick: () => void bulkRun(t.starred ? "unstar" : "star", [t.id]) });
+    acts.push(folder === "trash"
+      ? { icon: "restore", label: "Przywróć z kosza", disabled: off, onClick: () => void bulkRun("untrash", [t.id]) }
+      : { icon: "trash", label: "Usuń", danger: true, disabled: off, onClick: () => void bulkRun("trash", [t.id]) });
+    return acts;
+  };
+  const gmailSwipe = (t: ThreadSummary) => {
+    if (needsReauth) return swipeRow();
+    const canArchive = folder === "inbox" || folder === "unread";
+    return swipeRow(
+      folder === "trash" ? { label: "Przywróć", run: () => void bulkRun("untrash", [t.id]) }
+        : canArchive ? { label: "Archiwizuj", run: () => void bulkRun("archive", [t.id]) }
+        : { label: "Usuń", run: () => void bulkRun("trash", [t.id]) },
+      { label: t.unread ? "Przeczytana" : "Nieprzeczytana", run: () => void bulkRun(t.unread ? "read" : "unread", [t.id]) },
+    );
+  };
+  /** Co zrobić z wątkami Gmaila upuszczonymi na folder: akcja albo dodanie etykiety. */
+  const gmailDropAction = (target: string): ThreadAction | "label" | null => {
+    if (target === folder) return null;
+    if (target.startsWith("label:")) return "label";
+    switch (target) {
+      case "inbox": return folder === "spam" ? "notspam" : folder === "trash" ? "untrash" : folder === "archive" ? "unarchive" : null;
+      case "archive": return folder === "inbox" || folder === "unread" ? "archive" : null;
+      case "trash": return "trash";
+      case "spam": return "spam";
+      case "starred": return "star";
+      default: return null;
+    }
+  };
+  const gmailDrop = (target: string) => dropTarget(
+    (d) => d.kind === "gmail" && !needsReauth && gmailDropAction(target) !== null,
+    (d) => {
+      if (d.kind !== "gmail") return;
+      const a = gmailDropAction(target);
+      if (a === "label") {
+        const label = target.slice(6);
+        void (async () => {
+          const ok: string[] = [];
+          for (const id of d.ids.slice(0, 50)) { try { await api.setThreadLabel(id, label, true); ok.push(id); } catch { /* pomijamy */ } }
+          setSelected(new Set());
+          showToast(`Dodano etykietę „${labelName(label) || label}” (${ok.length}).`);
+          setThreads((prev) => prev.map((t) => (ok.includes(t.id) && !(t.labels ?? []).includes(label) ? { ...t, labels: [...(t.labels ?? []), label] } : t)));
+        })();
+      } else if (a) void bulkRun(a, d.ids);
+    },
+  );
+  const gmailPull = usePullRefresh(() => void loadList(folder, null, false));
+  const gmailDrag = (t: ThreadSummary): DragMail => ({ kind: "gmail", ids: selected.has(t.id) && selected.size > 1 ? [...selected] : [t.id] });
+
+  // ---------- To samo dla kont IMAP ----------
+  const imapActs = (r: ImapRow): RowAct[] => {
+    const acts: RowAct[] = [];
+    if (imapRole === "inbox") acts.push({ icon: "archive", label: "Archiwizuj", onClick: () => void imapBulk("archive", [r.uid]) });
+    acts.push(r.unread
+      ? { icon: "read", label: "Oznacz jako przeczytaną", onClick: () => void imapBulk("read", [r.uid]) }
+      : { icon: "unread", label: "Oznacz jako nieprzeczytaną", onClick: () => void imapBulk("unread", [r.uid]) });
+    acts.push({ icon: "star", label: r.starred ? "Usuń gwiazdkę" : "Dodaj gwiazdkę", onClick: () => void imapBulk(r.starred ? "unstar" : "star", [r.uid]) });
+    acts.push(imapRole === "trash"
+      ? { icon: "restore", label: "Przywróć z kosza", onClick: () => void imapBulk("inbox", [r.uid]) }
+      : { icon: "trash", label: "Usuń", danger: true, onClick: () => void imapBulk("trash", [r.uid]) });
+    return acts;
+  };
+  const imapSwipe = (r: ImapRow) => swipeRow(
+    imapRole === "trash" ? { label: "Przywróć", run: () => void imapBulk("inbox", [r.uid]) }
+      : imapRole === "inbox" ? { label: "Archiwizuj", run: () => void imapBulk("archive", [r.uid]) }
+      : { label: "Usuń", run: () => void imapBulk("trash", [r.uid]) },
+    { label: r.unread ? "Przeczytana" : "Nieprzeczytana", run: () => void imapBulk(r.unread ? "read" : "unread", [r.uid]) },
+  );
+  const imapDrag = (r: ImapRow): DragMail => ({
+    kind: "imap", account: imapAccount ?? "", folder: imap.folder,
+    uids: imapSel.has(r.uid) && imapSel.size > 1 ? [...imapSel] : [r.uid],
+  });
+  const imapDrop = (target: string) => dropTarget(
+    (d) => d.kind === "imap" && d.account === imapAccount && d.folder !== target,
+    (d) => {
+      if (d.kind !== "imap") return;
+      const { account, folder: from } = d;
+      void (async () => {
+        const done: { uid: number; out: ImapActOut }[] = [];
+        let failed = 0;
+        for (const uid of d.uids.slice(0, 50)) {
+          try { done.push({ uid, out: await api.imapMove(account, from, uid, target) }); } catch { failed += 1; }
+        }
+        for (const x of done) imap.remove(x.uid);
+        if (imapUid !== null && done.some((x) => x.uid === imapUid)) setImapUid(null);
+        setImapSel(new Set());
+        const name = folderDisplay(imap.folders)[target]?.label ?? target;
+        const text = `Przeniesiono do „${name}” (${done.length}).` + (failed ? ` Błędy: ${failed}.` : "");
+        if (done.length > 0) imapMoved(account, from, done, text); else showToast(text);
+      })();
+    },
+  );
+
   // Wąski układ: czytnik zastępuje listę, gdy otwarta jest wiadomość albo pisanie.
   const paneReader = !!compose || (imapAccount ? imapUid !== null : !!openId);
   const midW = layout === "medium" ? Math.min(mid.width, Math.max(260, Math.round(winW * 0.4))) : mid.width;
@@ -1511,9 +1626,9 @@ export default function App() {
             <span>Nowa wiadomość</span>
           </button>
           <nav>
-            {imapAccount ? <ImapSidebarNav imap={imap} /> : FOLDERS.map((f) => (
+            {imapAccount ? <ImapSidebarNav imap={imap} drop={imapDrop} /> : FOLDERS.map((f) => (
               <button key={f.id} className={"folder" + (f.id === folder ? " active" : "")} title={f.label}
-                onClick={() => pickFolder(f.id)} aria-current={f.id === folder && !searchTerm}>
+                onClick={() => pickFolder(f.id)} aria-current={f.id === folder && !searchTerm} {...gmailDrop(f.id)}>
                 <Icon d={f.icon} />
                 <span>{f.label}</span>
                 {f.id === "inbox" && stats.inbox > 0 && <span className="badge">{stats.inbox}</span>}
@@ -1524,7 +1639,7 @@ export default function App() {
               <>
                 <div className="nav-title">Etykiety</div>
                 {stats.labels.map((l) => (
-                  <button key={l.id} className={"folder" + (folder === `label:${l.id}` ? " active" : "")} title={l.name}
+                  <button key={l.id} className={"folder" + (folder === `label:${l.id}` ? " active" : "")} title={l.name} {...gmailDrop(`label:${l.id}`)}
                     onClick={() => pickFolder(`label:${l.id}`)} aria-current={folder === `label:${l.id}` && !searchTerm}>
                     <Icon d="M4 4h9l7 8-7 8H4z" />
                     <span>{l.name}</span>
@@ -1552,10 +1667,12 @@ export default function App() {
           <>
             <ImapListPane imap={imap} role={imapRole} openUid={imapUid} selected={imapSel} onRowClick={imapRowClick}
               onSelectAll={() => setImapSel(new Set(imap.rows.map((r) => r.uid)))} onClear={() => setImapSel(new Set())}
-              onBulk={(a) => void imapBulk(a)} rowMenu={imapRowMenu} menuButton={menuBtn} />
+              onBulk={(a) => void imapBulk(a)} rowMenu={imapRowMenu} menuButton={menuBtn}
+              rowActs={imapActs} rowSwipe={imapSwipe} rowDrag={imapDrag} onPullRefresh={() => void imap.refresh()} />
             <div className="handle" onPointerDown={mid.onPointerDown} role="separator" aria-orientation="vertical" />
             {compose ? <main className="reader" aria-label="Nowa wiadomość">{composeNode}</main> : <ImapReader backButton={backBtn(() => setImapUid(null))} account={imapAccount} folder={imap.folder} role={imapRole} uid={imapUid} keys={imapSel.size === 0} pending={imapPending} onPendingDone={() => setImapPending(null)}
               onCompose={(k, m) => composeFromImap(imapAccount, k, m)}
+              onQuickReply={(m, text, all, send) => composeFromImap(imapAccount, all ? "replyAll" : "reply", m, { text, send })}
               onMail={(to, sub, b) => composeTo("imap:" + imapAccount, to, sub, b)}
               onSenderSpam={(n) => { setImapUid(null); void imap.refresh(); showToast(n > 0 ? `Przeniesiono do Spamu: ${n}. Nadawca zablokowany.` : "Nadawca zablokowany."); }}
               onCalendar={calFromMail}
@@ -1565,7 +1682,8 @@ export default function App() {
           </>
         ) : (
         <>
-        <section className="list" aria-label="Lista konwersacji">
+        <section className="list" aria-label="Lista konwersacji" {...gmailPull.handlers}>
+          {gmailPull.indicator}
           <header className="list-head">
             {menuBtn}
             <h2>{searchTerm ? `Wyniki: „${searchTerm}”` : folderLabel}</h2>
@@ -1621,10 +1739,10 @@ export default function App() {
               <ul>
                 {threads.map((t) => {
                   return (
-                  <li key={t.id} className={selected.has(t.id) ? "picked" : ""}>
+                  <li key={t.id} className={selected.has(t.id) ? "picked" : ""} {...gmailSwipe(t)}>
                     <button data-thread={t.id}
                       className={"row" + (t.id === openId ? " active" : "") + (t.unread ? " unread" : "")}
-                      aria-pressed={selected.has(t.id)}
+                      aria-pressed={selected.has(t.id)} {...dragSource(() => gmailDrag(t))}
                       onClick={(e) => onRowClick(e, t)} {...gm.bind(() => gmailRowMenu(t))}>
                       <span className="who">{t.unread && <i className="udot" role="img" aria-label="Nieprzeczytana" />}{t.participants}{t.count > 1 ? ` (${t.count})` : ""}</span>
                       <span className="when">
@@ -1647,6 +1765,7 @@ export default function App() {
                       </span>
                       <span className="snip">{t.snippet}</span>
                     </button>
+                    <RowActions acts={gmailActs(t)} />
                   </li>
                   );
                 })}
@@ -1706,6 +1825,7 @@ export default function App() {
                   <button title="Odpowiedz nadawcy (r)" aria-label="Odpowiedz nadawcy (r)" className="primary" disabled={needsReauth} onClick={() => reply(false)}><ActIcon n="reply"/></button>
                   <button title="Odpowiedz wszystkim (a)" aria-label="Odpowiedz wszystkim (a)" disabled={needsReauth} onClick={() => reply(true)}><ActIcon n="replyAll"/></button>
                   <button title="Przekaż dalej (f)" aria-label="Przekaż dalej (f)" disabled={needsReauth} onClick={forward}><ActIcon n="forward"/></button>
+                  <button title="Drukuj lub zapisz jako PDF (Ctrl+P)" aria-label="Drukuj lub zapisz jako PDF" onClick={() => void printReader()}><ActIcon n="print"/></button>
                   <button title="Dodaj do kalendarza" aria-label="Dodaj do kalendarza" onClick={() => calFromMail(detail.subject, dropMarkers(detail.messages[detail.messages.length - 1]?.body ?? ""))}><ActIcon n="calendar"/></button>
                   <span className="sep" />
                   {detail.inInbox && <button title="Odłóż na później" aria-label="Odłóż na później" disabled={needsReauth}
@@ -1789,6 +1909,15 @@ export default function App() {
                     </article>
                   );
                 })}
+                {(() => {
+                  const last = [...detail.messages].reverse().find((m) => !m.mine) ?? detail.messages[detail.messages.length - 1];
+                  if (!last) return null;
+                  return (
+                    <QuickReply key={detail.id} to={last.mine ? "" : last.from} disabled={needsReauth}
+                      canAll={detail.messages.some((m) => (m.cc ?? "").trim() !== "" || (m.to ?? "").includes(","))}
+                      onSend={quickReplyGmail} />
+                  );
+                })()}
               </div>
             </>
           ) : null}

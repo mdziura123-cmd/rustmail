@@ -12,6 +12,7 @@ import { clearLog, useLog } from "./eventLog";
 import { DENSITIES, getDensity, getLabels, getScale, getUndo, setDensity, setLabels, setScale, setUndo, SCALES, UNDO_DELAYS, type Density } from "./display";
 import { BINDINGS, customKeys, keyLabel, keyOf, keysVersion, resetKeys, setKey, subscribeKeys } from "./shortcuts";
 import { isThemeId, THEMES, type ThemeId } from "./themes";
+import { getMailDark, setMailDark } from "./readerPrefs";
 import { getProvider, PROVIDERS, setProvider, type Provider } from "./translateProviders";
 import type { Account, ImapAccount } from "./types";
 
@@ -69,7 +70,7 @@ const TAB_KEY = "rm.settingsTab";
 
 /** Słowa kluczowe do wyszukiwarki ustawień – to, czego ktoś mógłby szukać, a nie ma w nazwie kategorii. */
 const KEYWORDS: Record<Tab, string> = {
-  general: "motyw kolor ciemny jasny skala rozmiar powiększenie podpisy ikony dotyk gęstość lista zwarta przestronna cofnij wysyłkę",
+  general: "czytanie ciemne tło maili rozmiar tekstu motyw kolor ciemny jasny skala rozmiar powiększenie podpisy ikony dotyk gęstość lista zwarta przestronna cofnij wysyłkę",
   notify: "powiadomienia dźwięk zasobnik tło tray minimalizuj zamknij sprawdzanie poczty",
   accounts: "konto gmail wp imap dodaj wyloguj",
   mail: "podpis listy nadawców offline import mbox eml reguły szablony",
@@ -277,6 +278,7 @@ export function SettingsDialog(p: Props) {
   const [undo, setUndoState] = useState(getUndo);
   const [labels, setLabelsState] = useState(getLabels);
   const [density, setDensityState] = useState<Density>(getDensity);
+  const [mailDark, setMailDarkState] = useState(getMailDark);
   const [q, setQ] = useState("");
   const qn = norm(q.trim());
   const shown = qn ? TABS.filter((t) => norm(t.label + " " + KEYWORDS[t.id]).includes(qn)) : TABS;
@@ -388,6 +390,12 @@ export function SettingsDialog(p: Props) {
                   <Check checked={labels} onChange={(on) => { setLabelsState(on); setLabels(on); }}>
                     Podpisy pod ikonami <span className="hint">(wygodne na ekranie dotykowym)</span>
                   </Check>
+                </Card>
+                <Card title="Czytanie">
+                  <Check checked={mailDark} onChange={(on) => { setMailDarkState(on); setMailDark(on); }}>
+                    Ciemne tło treści maili w ciemnym motywie <span className="hint">(w każdej wiadomości można przełączyć na oryginalne kolory)</span>
+                  </Check>
+                  <p className="hint">Rozmiar tekstu wiadomości zmienisz przyciskami A− / A+ nad treścią maila.</p>
                 </Card>
                 <Card title="Wysyłanie">
                   <Row id="undo-pick" label="Cofnięcie wysyłki (czas na rozmyślenie)">

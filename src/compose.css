@@ -315,3 +315,29 @@ kbd { padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; backg
 @container settings (max-width: 680px) {
   .set-search { width: 180px; margin: 0 6px 0 0; }
 }
+
+/* ===== Czytnik: rozmiar tekstu i ciemne tło maili ===== */
+.mail-tools { flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.mail-tools .textmode { margin: 0 auto 0 0; }
+.reader-tools { display: inline-flex; align-items: center; gap: 12px; }
+.font-step { display: inline-flex; align-items: center; gap: 4px; }
+.font-step button.small { min-width: 30px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 6px; text-align: center; font-weight: 600; }
+.font-pct { min-width: 3.2em; text-align: center; color: var(--muted); font-variant-numeric: tabular-nums; }
+.mail-html { font-size: calc(14px * var(--reader-scale, 1)); }
+.reader .msg { font-size: calc(1em * var(--reader-scale, 1)); }
+.dark-toggle { display: none; }
+:root[data-mode="dark"].mail-dark-on .dark-toggle { display: inline; }
+/* Ciemny motyw: treść maila odwracana kolorystycznie (obrazy wracają do oryginału). Bez przezroczystości – pełne kolory. */
+:root[data-mode="dark"].mail-dark-on .mail-html:not(.orig) { background: #e6e9ec; filter: invert(1) hue-rotate(180deg); }
+:root[data-mode="dark"].mail-dark-on .mail-html:not(.orig) :is(img, video, picture, svg, [style*="background-image"]) { filter: invert(1) hue-rotate(180deg); }
+
+/* ===== Szybka odpowiedź pod wiadomością ===== */
+.quick-reply { align-self: stretch; display: grid; gap: 8px; margin-top: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.quick-reply:focus-within { border-color: var(--accent); }
+.quick-reply textarea { width: 100%; box-sizing: border-box; resize: none; min-height: 44px; border: 0; outline: 0; background: transparent; color: var(--ink); font: inherit; line-height: 1.45; }
+.qr-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; font-size: 12px; }
+.qr-all { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; color: var(--muted); cursor: pointer; }
+.qr-hint { color: var(--muted); }
+.qr-foot button.small { padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.qr-send { display: inline-flex; align-items: center; gap: 6px; }
+.qr-send .ai { color: inherit; }

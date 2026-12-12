@@ -208,6 +208,15 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [undoLeft]);
 
+  // Szybka odpowiedź: okno otwiera się z gotowym tekstem i od razu startuje wysyłkę (z odliczaniem „Cofnij”).
+  const autoSent = useRef(false);
+  useEffect(() => {
+    if (!init.autoSend || autoSent.current) return;
+    autoSent.current = true;
+    send();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Zaplanowana wysyłka: wiadomość czeka w zaszyfrowanej bazie lokalnej do wskazanej godziny.
   const [schedOpen, setSchedOpen] = useState(false);
   const [schedAt, setSchedAt] = useState("");

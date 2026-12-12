@@ -148,6 +148,7 @@ export const api = {
   weatherSearch: (query: string) => invoke<Place[]>("weather_search", { query }),
   weatherGet: (lat: number, lon: number) => invoke<WeatherData>("weather_get", { lat, lon }),
   openCalendarWindow: (prefill?: string) => invoke<void>("open_calendar_window", { prefill: prefill ?? null }),
+  printPage: () => invoke<void>("print_page"),
   calTakePrefill: () => invoke<string | null>("cal_take_prefill"),
   closeCalendarWindow: () => invoke<void>("close_calendar_window"),
   quitApp: () => invoke<void>("quit_app"),

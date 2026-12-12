@@ -15,6 +15,8 @@ export interface ComposeInit {
   references: string | null;
   draftId: string | null;
   note?: string;
+  /** Wysłać od razu po otwarciu okna (szybka odpowiedź) – z odliczaniem „Cofnij”, jeśli jest włączone. */
+  autoSend?: boolean;
 }
 
 export function escapeHtml(s: string): string {

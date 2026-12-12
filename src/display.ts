@@ -1,5 +1,6 @@
 // Wygląd: skala interfejsu (powiększenie całego widoku) i podpisy pod ikonami (przydatne na dotyku).
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { apply as applyReader } from "./readerPrefs";
 
 const KEY_UNDO = "rm.undo";
 export const UNDO_DELAYS = [0, 5, 10, 20, 30] as const;
@@ -64,6 +65,7 @@ export function setLabels(on: boolean) {
 
 /** Stosuje zapisane ustawienia przy starcie. */
 export function applyDisplay() {
+  applyReader();
   document.documentElement.classList.toggle("show-labels", getLabels());
   applyDensity(getDensity());
   const s = getScale();

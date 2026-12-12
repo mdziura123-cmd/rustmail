@@ -1,4 +1,5 @@
 mod accounts;
+mod printing;
 mod auth;
 mod background;
 mod sni;
@@ -251,6 +252,7 @@ pub fn run() {
             calendar::cal_delete,
             calendar::cal_due,
             calwin::open_calendar_window,
+            printing::print_page,
             calwin::cal_take_prefill,
             calwin::close_calendar_window,
             backup::sync_get,
