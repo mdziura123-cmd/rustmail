@@ -9,7 +9,7 @@ import { Rules } from "./Rules";
 import { LockSettings } from "./LockScreen";
 import { PgpSettings } from "./PgpSettings";
 import { clearLog, useLog } from "./eventLog";
-import { getLabels, getScale, getUndo, setLabels, setScale, setUndo, SCALES, UNDO_DELAYS } from "./display";
+import { DENSITIES, getDensity, getLabels, getScale, getUndo, setDensity, setLabels, setScale, setUndo, SCALES, UNDO_DELAYS, type Density } from "./display";
 import { BINDINGS, customKeys, keyLabel, keyOf, keysVersion, resetKeys, setKey, subscribeKeys } from "./shortcuts";
 import { isThemeId, THEMES, type ThemeId } from "./themes";
 import { getProvider, PROVIDERS, setProvider, type Provider } from "./translateProviders";
@@ -66,6 +66,25 @@ const TABS = [
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
 const TAB_KEY = "rm.settingsTab";
+
+/** Słowa kluczowe do wyszukiwarki ustawień – to, czego ktoś mógłby szukać, a nie ma w nazwie kategorii. */
+const KEYWORDS: Record<Tab, string> = {
+  general: "motyw kolor ciemny jasny skala rozmiar powiększenie podpisy ikony dotyk gęstość lista zwarta przestronna cofnij wysyłkę",
+  notify: "powiadomienia dźwięk zasobnik tło tray minimalizuj zamknij sprawdzanie poczty",
+  accounts: "konto gmail wp imap dodaj wyloguj",
+  mail: "podpis listy nadawców offline import mbox eml reguły szablony",
+  contacts: "adresy kontakty książka",
+  translate: "tłumacz tłumaczenie deepl google microsoft klucz api",
+  weather: "pogoda miasto temperatura",
+  spam: "spam filtr silniki domeny",
+  security: "pin blokada kod hasło bezpieczeństwo",
+  pgp: "pgp openpgp szyfrowanie podpis klucz",
+  shortcuts: "skróty klawisze klawiatura",
+  backup: "kopia zapasowa backup przywróć eksport",
+  updates: "aktualizacja wersja przywróć poprzednią",
+  log: "dziennik log zdarzenia diagnoza",
+};
+const norm = (t: string) => t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/ł/g, "l");
 const isTab = (v: unknown): v is Tab => TABS.some((t) => t.id === v);
 
 function TabIcon({ d }: { d: string }) {
@@ -257,6 +276,10 @@ export function SettingsDialog(p: Props) {
   const [scale, setScaleState] = useState(getScale);
   const [undo, setUndoState] = useState(getUndo);
   const [labels, setLabelsState] = useState(getLabels);
+  const [density, setDensityState] = useState<Density>(getDensity);
+  const [q, setQ] = useState("");
+  const qn = norm(q.trim());
+  const shown = qn ? TABS.filter((t) => norm(t.label + " " + KEYWORDS[t.id]).includes(qn)) : TABS;
   const [trayOk, setTrayOk] = useState<boolean | null>(null);
   const [closeMode, setCloseMode] = useState<string>(() => { try { return localStorage.getItem("rm.closemode") === "taskbar" ? "taskbar" : "tray"; } catch { return "tray"; } });
   const setTab = (t: Tab) => {
@@ -289,8 +312,9 @@ export function SettingsDialog(p: Props) {
     const d = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : e.key === "ArrowUp" || e.key === "ArrowLeft" ? -1 : 0;
     if (!d) return;
     e.preventDefault();
-    const i = TABS.findIndex((t) => t.id === tab);
-    const next = TABS[(i + d + TABS.length) % TABS.length];
+    if (!shown.length) return;
+    const i = shown.findIndex((t) => t.id === tab);
+    const next = shown[(i + d + shown.length) % shown.length];
     setTab(next.id);
     document.getElementById("set-tab-" + next.id)?.focus();
   };
@@ -325,7 +349,15 @@ export function SettingsDialog(p: Props) {
         </header>
         <div className="settings-cols">
           <nav className="settings-tabs" aria-label="Kategorie ustawień" role="tablist" aria-orientation="vertical" onKeyDown={navKey}>
-            {TABS.map((t) => (
+            <input className="set-search" type="search" placeholder="Szukaj w ustawieniach…" aria-label="Szukaj w ustawieniach"
+              value={q} onChange={(e) => setQ(e.target.value)}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === "Enter" && shown.length) { setTab(shown[0].id); }
+                if (e.key === "Escape" && q) { e.preventDefault(); e.nativeEvent.preventDefault(); setQ(""); }
+              }} />
+            {shown.length === 0 && <p className="hint set-none">Nic nie znaleziono.</p>}
+            {shown.map((t) => (
               <button key={t.id} id={"set-tab-" + t.id} role="tab" aria-selected={t.id === tab} tabIndex={t.id === tab ? 0 : -1}
                 className={"set-tab" + (t.id === tab ? " active" : "")} title={t.label} onClick={() => setTab(t.id)}>
                 <TabIcon d={t.icon} />
@@ -346,6 +378,11 @@ export function SettingsDialog(p: Props) {
                   <Row id="scale-pick" label="Skala interfejsu">
                     <select id="scale-pick" value={scale} onChange={(e) => { const n = Number(e.target.value); setScaleState(n); setScale(n); }}>
                       {SCALES.map((s) => <option key={s} value={s}>{Math.round(s * 100)}%</option>)}
+                    </select>
+                  </Row>
+                  <Row id="density-pick" label="Gęstość listy wiadomości">
+                    <select id="density-pick" value={density} onChange={(e) => { const d = e.target.value as Density; setDensityState(d); setDensity(d); }}>
+                      {DENSITIES.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
                     </select>
                   </Row>
                   <Check checked={labels} onChange={(on) => { setLabelsState(on); setLabels(on); }}>

@@ -12,6 +12,8 @@ import { Attachments } from "./Attachments";
 import { AuthPanel } from "./AuthPanel";
 import { CacheDialog } from "./CacheDialog";
 import { SettingsDialog } from "./SettingsDialog";
+import { closeTopDialogOnEsc, ModalHead } from "./ModalHead";
+import { EmptyState, emptyFor, ListSkeleton } from "./Empty";
 import { AccountSwitcher } from "./AccountSwitcher";
 import { OutboxDialog } from "./OutboxDialog";
 import { dueOccurrence } from "./recur";
@@ -107,6 +109,17 @@ function useResizer(key: string, initial: number, lo: number, hi: number) {
     window.addEventListener("pointerup", up);
   }, [width, key, lo, hi]);
   return { width, onPointerDown };
+}
+
+/** Szerokość okna – do przełączania układu (szeroki / średni / wąski). */
+function useWinWidth() {
+  const [w, setW] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const h = () => setW(window.innerWidth);
+    window.addEventListener("resize", h);
+    return () => window.removeEventListener("resize", h);
+  }, []);
+  return w;
 }
 
 export default function App() {
@@ -238,6 +251,28 @@ export default function App() {
   const updater = useUpdater(autoUpdate);
   const left = useResizer(LS.left, 240, 180, 360);
   const mid = useResizer(LS.mid, 360, 260, 560);
+  // Układ zależny od szerokości okna:
+  //  szeroki (≥ 1100 px) – foldery, lista i czytnik obok siebie; panel folderów można zwinąć do ikon,
+  //  średni (760–1099 px) – foldery zwinięte do ikon, pełny panel wysuwa się na żądanie,
+  //  wąski (< 760 px) – widać listę albo czytnik (z przyciskiem „Wróć”), foldery w wysuwanym panelu.
+  const winW = useWinWidth();
+  const layout: "wide" | "medium" | "narrow" = winW < 760 ? "narrow" : winW < 1100 ? "medium" : "wide";
+  const [sideCollapsed, setSideCollapsed] = useState(() => load("rm.sidecollapsed", "0") === "1");
+  const [drawer, setDrawer] = useState(false);
+  useEffect(() => { setDrawer(false); }, [layout]);
+  const sideCompact = layout === "medium" || (layout === "wide" && sideCollapsed);
+  const toggleSide = () => {
+    if (layout === "wide") { const v = !sideCollapsed; setSideCollapsed(v); save("rm.sidecollapsed", v ? "1" : "0"); }
+    else setDrawer((d) => !d);
+  };
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && drawer && !document.querySelector(".modal-back")) { e.preventDefault(); setDrawer(false); return; }
+      closeTopDialogOnEsc(e);
+    };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [drawer]);
   const listReq = useRef(0);
   const threadReq = useRef(0);
   const mounted = useRef(false);
@@ -1386,6 +1421,21 @@ export default function App() {
       senders={email ? [{ id: "gmail", label: email }, ...imapAccs.map((a) => ({ id: "imap:" + a.email, label: a.email }))] : undefined} />
   ) : null;
 
+  // Wąski układ: czytnik zastępuje listę, gdy otwarta jest wiadomość albo pisanie.
+  const paneReader = !!compose || (imapAccount ? imapUid !== null : !!openId);
+  const midW = layout === "medium" ? Math.min(mid.width, Math.max(260, Math.round(winW * 0.4))) : mid.width;
+  const menuBtn = layout === "narrow" ? (
+    <button className="menu-btn" onClick={() => setDrawer(true)} title="Foldery" aria-label="Pokaż foldery">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+    </button>
+  ) : null;
+  const backBtn = (onBack: () => void) => layout === "narrow" ? (
+    <button className="back-btn" onClick={onBack}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>
+      <span>Wróć do listy</span>
+    </button>
+  ) : null;
+
   return (
     <div className="app">
       {gm.menu}
@@ -1400,7 +1450,12 @@ export default function App() {
           }}
           placeholder={imapAccount ? "Szukaj w tym folderze…" : "Szukaj w poczcie…"} />
       ) : undefined} />
-      <div className="panes" style={{ gridTemplateColumns: `60px ${left.width}px 6px ${mid.width}px 6px 1fr` }}>
+      <div className={"panes layout-" + layout + (sideCompact ? " side-compact" : "") + (drawer ? " drawer-open" : "") + (layout === "narrow" ? (paneReader ? " show-reader" : " show-list") : "")}
+        style={{ gridTemplateColumns: layout === "narrow" ? "60px minmax(0, 1fr)"
+          : drawer ? `60px ${midW}px 6px minmax(0, 1fr)`
+          : sideCompact ? `60px 64px ${midW}px 6px minmax(0, 1fr)`
+          : `60px ${left.width}px 6px ${midW}px 6px minmax(0, 1fr)` }}>
+        {drawer && <div className="drawer-back" onClick={() => setDrawer(false)} aria-hidden="true" />}
         <nav className="rail" aria-label="Moduły">
           <button className="rail-btn active" aria-current="page" title="Poczta" aria-label="Poczta">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3 7l9 6 9-6" /></svg>
@@ -1433,20 +1488,31 @@ export default function App() {
             </div>
           )}
         </nav>
-        <aside className="sidebar" aria-label="Foldery">
+        <aside className={"sidebar" + (drawer ? " drawer" : "")} aria-label="Foldery"
+          onClick={(e) => { if (drawer && (e.target as HTMLElement).closest(".folder, .compose-btn")) setDrawer(false); }}>
           <div className="brand">
             <svg viewBox="0 0 24 24" className="logo" aria-hidden="true">
               <rect x="2" y="4" width="20" height="16" rx="4" />
               <path d="M4 8l8 6 8-6" />
             </svg>
-            <span>RustMail</span>
+            <span className="brand-name">RustMail</span>
+            {layout !== "narrow" && (
+              <button className="side-toggle" onClick={toggleSide}
+                title={layout === "wide" ? (sideCollapsed ? "Rozwiń panel folderów" : "Zwiń panel folderów do ikon") : drawer ? "Schowaj foldery" : "Pokaż pełny panel folderów"}
+                aria-label={sideCompact && !drawer ? "Rozwiń panel folderów" : "Zwiń panel folderów"}>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d={sideCompact && !drawer ? "M9 6l6 6-6 6" : "M15 6l-6 6 6 6"} /></svg>
+              </button>
+            )}
           </div>
-          <button className="primary" disabled={!email || needsReauth}
-            title={needsReauth ? "Zaloguj się ponownie, aby wysyłać wiadomości" : undefined}
-            onClick={() => startCompose(buildNew(sigFor("gmail")))}>Nowa wiadomość</button>
+          <button className="primary compose-btn" disabled={!email || needsReauth}
+            title={needsReauth ? "Zaloguj się ponownie, aby wysyłać wiadomości" : "Nowa wiadomość"}
+            onClick={() => startCompose(buildNew(sigFor("gmail")))}>
+            <svg className="compose-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM14 6l4 4" /></svg>
+            <span>Nowa wiadomość</span>
+          </button>
           <nav>
             {imapAccount ? <ImapSidebarNav imap={imap} /> : FOLDERS.map((f) => (
-              <button key={f.id} className={"folder" + (f.id === folder ? " active" : "")}
+              <button key={f.id} className={"folder" + (f.id === folder ? " active" : "")} title={f.label}
                 onClick={() => pickFolder(f.id)} aria-current={f.id === folder && !searchTerm}>
                 <Icon d={f.icon} />
                 <span>{f.label}</span>
@@ -1458,7 +1524,7 @@ export default function App() {
               <>
                 <div className="nav-title">Etykiety</div>
                 {stats.labels.map((l) => (
-                  <button key={l.id} className={"folder" + (folder === `label:${l.id}` ? " active" : "")}
+                  <button key={l.id} className={"folder" + (folder === `label:${l.id}` ? " active" : "")} title={l.name}
                     onClick={() => pickFolder(`label:${l.id}`)} aria-current={folder === `label:${l.id}` && !searchTerm}>
                     <Icon d="M4 4h9l7 8-7 8H4z" />
                     <span>{l.name}</span>
@@ -1480,15 +1546,15 @@ export default function App() {
           <div className="spacer" />
         </aside>
 
-        <div className="handle" onPointerDown={left.onPointerDown} role="separator" aria-orientation="vertical" />
+        <div className="handle handle-left" onPointerDown={left.onPointerDown} role="separator" aria-orientation="vertical" />
 
         {imapAccount ? (
           <>
             <ImapListPane imap={imap} role={imapRole} openUid={imapUid} selected={imapSel} onRowClick={imapRowClick}
               onSelectAll={() => setImapSel(new Set(imap.rows.map((r) => r.uid)))} onClear={() => setImapSel(new Set())}
-              onBulk={(a) => void imapBulk(a)} rowMenu={imapRowMenu} />
+              onBulk={(a) => void imapBulk(a)} rowMenu={imapRowMenu} menuButton={menuBtn} />
             <div className="handle" onPointerDown={mid.onPointerDown} role="separator" aria-orientation="vertical" />
-            {compose ? <main className="reader" aria-label="Nowa wiadomość">{composeNode}</main> : <ImapReader account={imapAccount} folder={imap.folder} role={imapRole} uid={imapUid} keys={imapSel.size === 0} pending={imapPending} onPendingDone={() => setImapPending(null)}
+            {compose ? <main className="reader" aria-label="Nowa wiadomość">{composeNode}</main> : <ImapReader backButton={backBtn(() => setImapUid(null))} account={imapAccount} folder={imap.folder} role={imapRole} uid={imapUid} keys={imapSel.size === 0} pending={imapPending} onPendingDone={() => setImapPending(null)}
               onCompose={(k, m) => composeFromImap(imapAccount, k, m)}
               onMail={(to, sub, b) => composeTo("imap:" + imapAccount, to, sub, b)}
               onSenderSpam={(n) => { setImapUid(null); void imap.refresh(); showToast(n > 0 ? `Przeniesiono do Spamu: ${n}. Nadawca zablokowany.` : "Nadawca zablokowany."); }}
@@ -1501,6 +1567,7 @@ export default function App() {
         <>
         <section className="list" aria-label="Lista konwersacji">
           <header className="list-head">
+            {menuBtn}
             <h2>{searchTerm ? `Wyniki: „${searchTerm}”` : folderLabel}</h2>
             {email && <FlagsFirstToggle />}
             {email && (
@@ -1527,11 +1594,11 @@ export default function App() {
                 </p>
               )}
               {listError && <p className="error pad" role="alert">{listError}</p>}
+              {loadingList && !listError && threads.length === 0 && <ListSkeleton />}
               {!loadingList && !listError && threads.length === 0 && (
-                <div className="empty">
-                  <h3>Ten folder jest pusty</h3>
-                  {folder === "suspicious" && <p>Wśród ostatnich 100 wątków skrzynki odbiorczej nie znaleziono wiadomości z ostrzeżeniem.</p>}
-                </div>
+                folder === "suspicious"
+                  ? <EmptyState icon="spam" title="Brak podejrzanych wiadomości" text="Wśród ostatnich 100 wątków skrzynki odbiorczej nie znaleziono wiadomości z ostrzeżeniem." />
+                  : <EmptyState {...emptyFor(folder, searchTerm !== null)} />
               )}
               {selected.size > 0 && (
                 <div className="bulkbar" role="toolbar" aria-label="Akcje na zaznaczonych">
@@ -1596,6 +1663,7 @@ export default function App() {
         <div className="handle" onPointerDown={mid.onPointerDown} role="separator" aria-orientation="vertical" />
 
         <main className="reader" aria-label="Konwersacja">
+          {email && !compose && openId && backBtn(() => { setOpenId(null); setDetail(null); })}
           {email && needsReauth && (
             <div className="banner warn" role="alert">
               <span>Aby wysyłać wiadomości i zarządzać pocztą, zaloguj się ponownie i zaakceptuj dostęp do poczty.</span>
@@ -1625,7 +1693,7 @@ export default function App() {
             <AuthPanel auth={auth} error={authError} busy={signingIn}
               onSave={(id, s) => void saveClient(id, s)} onSignIn={() => void signIn()} onClear={() => void clearClient()} />
           ) : !openId ? (
-            <div className="empty"><p>Wybierz konwersację z listy.</p></div>
+            <EmptyState icon="open" title="Wybierz konwersację" text="Kliknij wiadomość na liście, aby ją tu przeczytać." />
           ) : detailLoading ? (
             <div className="empty"><p>Wczytywanie konwersacji…</p></div>
           ) : detailError ? (
@@ -1758,7 +1826,7 @@ export default function App() {
       {helpOpen && (
         <div className="modal-back" role="dialog" aria-modal="true" aria-label="Skróty klawiszowe">
           <div className="modal">
-            <h3>Skróty klawiszowe</h3>
+            <ModalHead title="Skróty klawiszowe" onClose={() => setHelpOpen(false)} esc />
             <table className="keys">
               <tbody>
                 {shortcutHelp().map((k) => (

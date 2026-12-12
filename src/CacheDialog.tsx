@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, errText } from "./api";
 import type { CacheStatus } from "./types";
+import { ModalHead } from "./ModalHead";
 
 interface Props {
   onClose: () => void;
@@ -42,7 +43,7 @@ export function CacheDialog({ onClose, onChanged }: Props) {
   return (
     <div className="modal-back" role="dialog" aria-modal="true" aria-label="Tryb offline">
       <div className="modal">
-        <h3>Tryb offline (pamięć lokalna)</h3>
+        <ModalHead title="Tryb offline (pamięć lokalna)" onClose={onClose} disabled={busy} esc />
         {!st ? (
           <p className="hint">Wczytywanie…</p>
         ) : !st.available ? (

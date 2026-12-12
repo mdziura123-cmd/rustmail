@@ -14,6 +14,28 @@ export function setUndo(n: number) {
 export const SCALES = [0.9, 1, 1.1, 1.25, 1.5] as const;
 const KEY_SCALE = "rm.scale";
 const KEY_LABELS = "rm.labels";
+const KEY_DENSITY = "rm.density";
+
+/** Gęstość listy wiadomości: zwarta (bez fragmentu treści), normalna, przestronna (wygodna przy dotyku). */
+export const DENSITIES = [
+  { id: "compact", label: "zwarta" },
+  { id: "normal", label: "normalna" },
+  { id: "comfy", label: "przestronna" },
+] as const;
+export type Density = (typeof DENSITIES)[number]["id"];
+export function getDensity(): Density {
+  const v = read(KEY_DENSITY);
+  return v === "compact" || v === "comfy" ? v : "normal";
+}
+export function setDensity(d: Density) {
+  write(KEY_DENSITY, d);
+  applyDensity(d);
+}
+function applyDensity(d: Density) {
+  const c = document.documentElement.classList;
+  c.toggle("density-compact", d === "compact");
+  c.toggle("density-comfy", d === "comfy");
+}
 
 function read(key: string): string | null {
   try { return localStorage.getItem(key); } catch { return null; }
@@ -43,6 +65,7 @@ export function setLabels(on: boolean) {
 /** Stosuje zapisane ustawienia przy starcie. */
 export function applyDisplay() {
   document.documentElement.classList.toggle("show-labels", getLabels());
+  applyDensity(getDensity());
   const s = getScale();
   if (s !== 1) void getCurrentWebview().setZoom(s).catch(() => undefined);
 }

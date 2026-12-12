@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, errText } from "./api";
 import type { SenderLists as Lists } from "./types";
+import { ModalHead } from "./ModalHead";
 
 interface Props {
   /** Adres nadawcy otwartej wiadomości (gdy okno otwarto z konwersacji); null = samo zarządzanie listami. */
@@ -59,7 +60,7 @@ export function SenderLists({ email, onClose, onChanged }: Props) {
   return (
     <div className="modal-back" role="dialog" aria-modal="true" aria-label="Listy nadawców">
       <div className="modal wide-modal">
-        <h3>Listy nadawców</h3>
+        <ModalHead title="Listy nadawców" onClose={close} esc />
         <p className="hint">
           Listy działają tylko w RustMail (zapisane na tym komputerze). Zablokowany nadawca dostaje w aplikacji czerwone
           ostrzeżenie – wiadomości nie są usuwane ani przenoszone automatycznie. Zaufanie do adresu działa tylko wtedy, gdy Gmail

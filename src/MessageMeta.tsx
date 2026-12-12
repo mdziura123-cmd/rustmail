@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, errText } from "./api";
 import { isNewSender, useKnownSenders } from "./knownSenders";
 import type { MailSource, MessageView, Unsubscribe } from "./types";
+import { ModalHead } from "./ModalHead";
 
 interface Props {
   m: MessageView;
@@ -65,7 +66,7 @@ function UnsubDialog({ u, from, onClose, onMail }: { u: Unsubscribe; from: strin
   return (
     <div className="modal-back" role="dialog" aria-modal="true" aria-label="Wypisz się z listy">
       <div className="modal">
-        <h3>Wypisać się z listy {from}?</h3>
+        <ModalHead title={`Wypisać się z listy ${from}?`} onClose={onClose} esc />
         <p className="hint">
           Nadawca podał w wiadomości sposób wypisania się. Używaj go tylko przy newsletterach, które sam(a) kiedyś
           zamówiłeś(-aś). Przy podejrzanym spamie lepiej oznaczyć wiadomość jako spam – kliknięcie „wypisz” potwierdza
@@ -109,7 +110,7 @@ function SourceDialog({ load, onClose }: { load: () => Promise<MailSource>; onCl
     <div className="modal-back" role="dialog" aria-modal="true" aria-label="Źródło wiadomości"
       onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
       <div className="modal source-modal">
-        <h3>Źródło wiadomości</h3>
+        <ModalHead title="Źródło wiadomości" onClose={onClose} />
         <p className="hint">
           Nagłówki pokazują, przez jakie serwery przeszła wiadomość i jakie wyniki dała weryfikacja (Authentication-Results).
           Treść jest pokazana jako zwykły tekst – nic tu się nie uruchamia ani nie pobiera.

@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { describe, fmtTemp, type WeatherData, type WeatherPref } from "./weather";
 import { WxIcon } from "./WxIcon";
+import { ModalHead } from "./ModalHead";
 
 interface Props {
   pref: WeatherPref;
@@ -28,7 +29,7 @@ export function WeatherDialog({ pref, data, err, loading, onRefresh, onClose }: 
   return (
     <div className="modal-back" role="dialog" aria-modal="true" aria-label="Pogoda">
       <div className="modal weather-modal">
-        <h3>Pogoda: {pref.name}</h3>
+        <ModalHead title={`Pogoda: ${pref.name}`} onClose={onClose} />
         {err && <p className="error" role="alert">{err}</p>}
         {!data && !err && <p className="hint">Pobieranie…</p>}
         {data && cur && (

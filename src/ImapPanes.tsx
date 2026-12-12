@@ -20,6 +20,7 @@ import { prio, usePrioLevels } from "./prio";
 import { useFlagsFirst, flagsFirst } from "./listPrefs";
 import { flagMatches, type FlagFilter } from "./searchQuery";
 import { FlagsFirstToggle, PrioFlag, PrioMenu } from "./PrioUi";
+import { EmptyState, emptyFor, ListSkeleton } from "./Empty";
 
 const FOLDER_ICON = Object.fromEntries(FOLDERS.map((f) => [f.id, f])) as Record<string, (typeof FOLDERS)[number]>;
 const OTHER_ICON = "M3 7h7l2 2h9v10H3z";
@@ -185,13 +186,13 @@ export function ImapSidebarNav({ imap }: { imap: ImapView }) {
         const here = f.name === imap.folder && !imap.unreadView;
         return (
           <Fragment key={f.name}>
-            <button className={"folder" + (here ? " active" : "")} onClick={() => imap.pick(f.name)} aria-current={here}>
+            <button className={"folder" + (here ? " active" : "")} title={d.label} onClick={() => imap.pick(f.name)} aria-current={here}>
               <Icon d={d.icon} />
               <span>{d.label}</span>
               {(imap.counts[f.name] ?? 0) > 0 && <span className={"badge" + (f.role === "inbox" ? "" : " muted")}>{imap.counts[f.name]}</span>}
             </button>
             {f.role === "inbox" && (
-              <button className={"folder" + (imap.unreadView ? " active" : "")} onClick={imap.pickUnread} aria-current={imap.unreadView}>
+              <button className={"folder" + (imap.unreadView ? " active" : "")} title="Nieprzeczytane" onClick={imap.pickUnread} aria-current={imap.unreadView}>
                 <Icon d={UNREAD_ICON} />
                 <span>Nieprzeczytane</span>
               </button>
@@ -204,11 +205,13 @@ export function ImapSidebarNav({ imap }: { imap: ImapView }) {
   );
 }
 
-export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSelectAll, onClear, onBulk, rowMenu }: {
+export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSelectAll, onClear, onBulk, rowMenu, menuButton }: {
   imap: ImapView; role: string; openUid: number | null; selected: Set<number>;
   onRowClick: (e: React.MouseEvent, r: ImapRow) => void; onSelectAll: () => void; onClear: () => void; onBulk: (action: string) => void;
   /** Pozycje menu prawego przycisku dla wiadomości. */
   rowMenu: (r: ImapRow) => MenuEntry[];
+  /** Przycisk „Foldery” pokazywany w wąskim układzie okna. */
+  menuButton?: React.ReactNode;
 }) {
   const cm = useContextMenu();
   const label = imap.unreadView ? "Nieprzeczytane" : imap.term ? `Wyniki: „${imap.term}”` : (folderDisplay(imap.folders)[imap.folder]?.label ?? "");
@@ -216,6 +219,7 @@ export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSele
   return (
     <section className="list" aria-label="Lista wiadomości">
       <header className="list-head">
+        {menuButton}
         <h2>{label}{imap.account ? ` · ${imap.account}` : ""}</h2>
         <FlagsFirstToggle />
         <ReceiveButton busy={imap.loading} onClick={imap.refresh} />
@@ -233,7 +237,8 @@ export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSele
           <button className="small" title="Odznacz wszystko (Esc)" aria-label="Odznacz wszystko (Esc)" onClick={onClear}><ActIcon n="clear"/></button>
         </div>
       )}
-      {!imap.loading && !imap.err && imap.rows.length === 0 && <div className="empty"><h3>Ten folder jest pusty</h3></div>}
+      {imap.loading && !imap.err && imap.rows.length === 0 && <ListSkeleton />}
+      {!imap.loading && !imap.err && imap.rows.length === 0 && <EmptyState {...emptyFor(imap.unreadView ? "unread" : role, Boolean(imap.term))} />}
       <ul>
         {imap.rows.map((r) => (
           <li key={r.uid} className={selected.has(r.uid) ? "picked" : ""}>
@@ -253,6 +258,8 @@ export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSele
 }
 
 interface ReaderProps {
+  /** Przycisk „Wróć do listy” w wąskim układzie okna. */
+  backButton?: React.ReactNode;
   account: string;
   folder: string;
   /** Rola folderu: inbox / sent / trash / spam / drafts / archive / other. */
@@ -278,7 +285,7 @@ interface ReaderProps {
   onSenderSpam?: (moved: number) => void;
 }
 
-export function ImapReader({ account, folder, role, uid, onChanged, onCompose, onCalendar, onMoved, onEditDraft, pending, onPendingDone, onMail, onSenderSpam, keys = true }: ReaderProps) {
+export function ImapReader({ account, folder, role, uid, onChanged, onCompose, onCalendar, onMoved, onEditDraft, pending, onPendingDone, onMail, onSenderSpam, keys = true, backButton }: ReaderProps) {
   const [msg, setMsg] = useState<ImapMsg | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -369,10 +376,11 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
 
   return (
     <main className="reader" aria-label="Wiadomość">
+      {uid !== null && backButton}
       {err && <p className="error pad" role="alert">{err}</p>}
       {note && <p className="hint pad" role="status">{note}</p>}
       {loading && <div className="empty"><p>Wczytywanie wiadomości…</p></div>}
-      {!loading && !msg && !err && <div className="empty"><p>Wybierz wiadomość z listy.</p></div>}
+      {!loading && !msg && !err && <EmptyState icon="open" title="Wybierz wiadomość" text="Kliknij wiadomość na liście, aby ją tu przeczytać." />}
       {msg && (
         <>
           <header className="reader-head">

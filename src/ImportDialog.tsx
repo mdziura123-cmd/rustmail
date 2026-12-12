@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { api, errText } from "./api";
 import { defaultLabel, emlMessage, mboxMessages, toBase64 } from "./mailImport";
+import { ModalHead } from "./ModalHead";
 
 interface Props {
   onClose: () => void;
@@ -72,7 +73,7 @@ export function ImportDialog({ onClose, onChanged }: Props) {
   return (
     <div className="modal-back" role="dialog" aria-modal="true" aria-label="Import poczty">
       <div className="modal wide-modal">
-        <h3>Import poczty z pliku</h3>
+        <ModalHead title="Import poczty z pliku" onClose={onClose} disabled={running} esc />
         <p className="hint">
           Wyeksportuj pocztę u starego dostawcy (Outlook, Yahoo, Thunderbird i inni oferują eksport do pliku .mbox lub .eml)
           i wskaż plik tutaj. Wiadomości trafią do Twojego Gmaila z oryginalnymi datami, każdy plik do osobnej etykiety

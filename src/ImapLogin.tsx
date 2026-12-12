@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, errText } from "./api";
 import type { ImapAccount } from "./types";
+import { ModalHead } from "./ModalHead";
 
 interface Props {
   onClose: () => void;
@@ -21,7 +22,7 @@ export function ImapLogin({ onClose, onAdded }: Props) {
   return (
     <div className="modal-back" role="dialog" aria-modal="true" aria-label="Dodaj konto IMAP">
       <form className="modal" onSubmit={(e) => { e.preventDefault(); if (!busy && email.trim() && pass) void login(); }}>
-        <h3>Dodaj konto pocztowe (WP, O2 i inne IMAP)</h3>
+        <ModalHead title="Dodaj konto pocztowe (WP, O2 i inne IMAP)" onClose={onClose} disabled={busy} esc />
         <p className="hint">
           Połączenie jest szyfrowane, a hasło trafia do systemowego sejfu (KDE Wallet). W WP włącz w ustawieniach poczty
           dostęp przez IMAP i użyj hasła do aplikacji zewnętrznych, jeśli WP je wymaga. Na razie można czytać i porządkować pocztę

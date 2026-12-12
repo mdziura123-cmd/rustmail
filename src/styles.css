@@ -238,7 +238,7 @@ button:disabled .ai { opacity: .5; }
 .acc-avatar .acc-pop { left: auto; right: 0; top: calc(100% + 2px); width: max-content; min-width: 260px; max-width: 360px; z-index: 60; margin-top: 0; padding: 4px; }
 .acc-avatar .acc-item { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px; text-align: left; }
 .acc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.acc-kind { font-size: 11px; color: var(--muted); }
+.acc-kind { font-size: 12px; color: var(--muted); }
 .acc-check { color: var(--accent); font-weight: 700; }
 @media (prefers-reduced-motion: no-preference) {
   .av-btn .av { animation: av-in .45s ease; }
@@ -253,7 +253,7 @@ button:disabled .ai { opacity: .5; }
 /* Opcje wyszukiwania */
 .search { flex-wrap: wrap; }
 .search-opts { flex: 1 1 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; align-items: end; padding: 8px 0 2px; }
-.search-opts label { display: grid; gap: 3px; font-size: 11px; color: var(--muted); min-width: 0; }
+.search-opts label { display: grid; gap: 3px; font-size: 12px; color: var(--muted); min-width: 0; }
 .search-opts label > span { display: inline-flex; align-items: center; gap: 5px; }
 .search-opts input, .search-opts select { width: 100%; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--ink); font: inherit; font-size: 13px; color-scheme: light dark; }
 .search-opts .error, .search-opts .hint { grid-column: 1 / -1; margin: 0; }
@@ -543,3 +543,69 @@ img.emo.big { width: 26px; height: 26px; vertical-align: middle; margin: 0; }
 }
 @keyframes upd-spin { to { transform: rotate(360deg); } }
 .upd-bar { flex: none; }
+
+/* ===== Układ główny zależny od szerokości okna ===== */
+.panes { position: relative; }
+.brand { position: relative; }
+.brand-name { flex: 1; min-width: 0; }
+.side-toggle, .menu-btn { display: grid; place-items: center; width: 28px; height: 28px; flex-shrink: 0; border-radius: 8px; color: var(--muted); }
+.side-toggle:hover, .menu-btn:hover { background: var(--sel); color: var(--ink); }
+.side-toggle svg, .menu-btn svg, .back-btn svg, .compose-ico { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+.compose-btn { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.menu-btn { width: 34px; height: 34px; }
+.back-btn { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 6px; width: 100%; padding: 10px 14px; background: var(--panel); border-bottom: 1px solid var(--line); color: var(--accent); font-weight: 600; }
+.back-btn:hover { background: var(--panel-2); }
+
+/* Panel folderów zwinięty do ikon (średnie okno albo zwinięty ręcznie). */
+.side-compact > .sidebar:not(.drawer) { padding: 12px 8px; align-items: stretch; overflow-x: hidden; }
+.side-compact > .sidebar:not(.drawer) .brand { flex-direction: column; gap: 6px; padding: 2px 0 4px; }
+.side-compact > .sidebar:not(.drawer) .brand-name,
+.side-compact > .sidebar:not(.drawer) .compose-btn span,
+.side-compact > .sidebar:not(.drawer) .folder > span:not(.badge),
+.side-compact > .sidebar:not(.drawer) .nav-title,
+.side-compact > .sidebar:not(.drawer) .newlabel,
+.side-compact > .sidebar:not(.drawer) .folder.dim,
+.side-compact > .sidebar:not(.drawer) .hint { display: none; }
+.side-compact > .sidebar:not(.drawer) .compose-btn { padding: 9px 0; }
+.side-compact > .sidebar:not(.drawer) .folder { justify-content: center; padding: 9px 0; position: relative; }
+.side-compact > .sidebar:not(.drawer) .folder.active { box-shadow: inset 0 0 0 1px var(--line), inset 3px 0 0 var(--accent); }
+.side-compact > .sidebar:not(.drawer) .badge { position: absolute; top: 2px; right: 2px; min-width: 16px; padding: 0 4px; font-size: 10px; line-height: 16px; }
+
+/* Wysuwany panel folderów (wąskie i średnie okno). Tło pod nim nie jest przyciemniane – zgodnie z pełnymi kolorami motywów. */
+.sidebar.drawer { position: absolute; top: 0; bottom: 0; left: 60px; width: min(280px, calc(100% - 72px)); z-index: 26; border-right: 1px solid var(--line); box-shadow: 2px 0 0 var(--line); }
+.drawer-back { position: absolute; inset: 0 0 0 60px; z-index: 25; }
+.panes.drawer-open { background: var(--panel-2); }
+@media (prefers-reduced-motion: no-preference) {
+  .sidebar.drawer { animation: drawer-in .16s ease-out both; }
+  @keyframes drawer-in { from { transform: translateX(-16px); opacity: 0; } to { transform: none; opacity: 1; } }
+}
+
+/* Wąskie okno: jedna kolumna – lista albo czytnik. */
+.layout-narrow > .handle,
+.layout-narrow > .sidebar:not(.drawer) { display: none; }
+.layout-narrow.show-list > .reader { display: none; }
+.layout-narrow.show-reader > .list { display: none; }
+.layout-narrow .row { padding-left: 14px; padding-right: 14px; }
+
+/* ===== Gęstość listy wiadomości (Ustawienia → Wygląd) ===== */
+:root.density-compact .row { padding-top: 6px; padding-bottom: 6px; gap: 0 10px; }
+:root.density-compact .row .snip { display: none; }
+:root.density-comfy .row { padding-top: 15px; padding-bottom: 15px; gap: 3px 10px; }
+:root.density-comfy .folder { padding-top: 9px; padding-bottom: 9px; }
+
+/* ===== Szkielet listy podczas wczytywania ===== */
+.skel { list-style: none; margin: 0; padding: 0; }
+.skel li { display: grid; gap: 8px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.skel i { display: block; height: 10px; border-radius: 5px; background: var(--line); }
+.skel i:nth-child(1) { width: 38%; }
+.skel i:nth-child(2) { width: 72%; }
+.skel i:nth-child(3) { width: 55%; height: 8px; }
+@media (prefers-reduced-motion: no-preference) {
+  .skel i { animation: skel-pulse 1.1s ease-in-out infinite alternate; }
+  .skel li:nth-child(2n) i { animation-delay: .25s; }
+  @keyframes skel-pulse { from { background: var(--line); } to { background: var(--panel-2); } }
+}
+
+/* ===== Puste stany z ikoną ===== */
+.empty-ico { width: 44px; height: 44px; fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; opacity: .8; }
+.side-compact > .handle-left, .drawer-open > .handle-left { display: none; }

@@ -38,7 +38,7 @@
 }
 :root[data-theme="solarized-dark"] {
   --bg: #002b36; --panel: #073642; --panel-2: #04313c; --line: #1d4a56;
-  --ink: #eee8d5; --muted: #93a1a1; --accent: #52a9ee; --accent-ink: #002b36;
+  --ink: #eee8d5; --muted: #a7b4b4; --accent: #52a9ee; --accent-ink: #002b36;
   --sel: #0d4452; --sent: #0f4d5e; --recv: #04313c; --warn: #e0b43a;
   --shadow: 0 0 0 1px var(--line); --backdrop: #001f27; color-scheme: dark;
 }

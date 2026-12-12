@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
 import type { SpamConfig, SpamLogEntry, SpamMode, SpamStatus, TrainItem } from "./types";
 import { fmtFull } from "./util";
+import { ModalHead } from "./ModalHead";
 
 interface Props {
   onClose: () => void;
@@ -104,7 +105,7 @@ export function SpamDialog({ onClose, onChanged, onToast }: Props) {
   return (
     <div className="modal-back" role="dialog" aria-modal="true" aria-label="Filtr spamu">
       <div className="modal wide-modal">
-        <h3>Filtr spamu</h3>
+        <ModalHead title="Filtr spamu" onClose={onClose} esc />
         <p className="hint">Wszystko działa lokalnie na Twoim komputerze. Wiadomości przeniesione do Spamu można w każdej chwili przywrócić (niżej).</p>
 
         <fieldset className="spam-group">

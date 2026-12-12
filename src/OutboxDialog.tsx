@@ -1,5 +1,6 @@
 import type { OutboxItem, SchedItem, SnoozeItem } from "./types";
 import { cleanDisplay, fmtFull } from "./util";
+import { ModalHead } from "./ModalHead";
 
 interface Props {
   items: OutboxItem[];
@@ -24,7 +25,7 @@ export function OutboxDialog({ items, scheduled, snoozed, onCancelScheduled, onW
   return (
     <div className="modal-back" role="dialog" aria-modal="true" aria-label="Do wysłania">
       <div className="modal">
-        <h3>Do wysłania</h3>
+        <ModalHead title="Do wysłania" onClose={onClose} esc />
         {items.length === 0 ? (
           <p className="hint">Kolejka wysyłania jest pusta.</p>
         ) : (
