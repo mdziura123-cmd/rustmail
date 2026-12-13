@@ -441,6 +441,22 @@ pub async fn harvest_headers(state: &AppState, label: &str, count: usize) -> Res
     Ok(out)
 }
 
+/// Nagłówki najnowszej wiadomości wątku potrzebne autoodpowiedzi (nazwy małymi literami).
+/// Wiadomość wysłana przez nas (etykieta SENT) zwraca pustą listę – na własne wiadomości nie odpowiadamy.
+pub async fn latest_headers(state: &AppState, thread_id: &str) -> Result<Vec<(String, String)>, String> {
+    check_id(thread_id)?;
+    let token = access_token(state).await?;
+    let names = ["From", "Reply-To", "Subject", "Message-ID", "References", "Auto-Submitted", "Precedence", "List-Id", "List-Unsubscribe", "X-Auto-Response-Suppress"];
+    let mut params: Vec<(&str, &str)> = vec![("format", "metadata")];
+    params.extend(names.iter().map(|n| ("metadataHeaders", *n)));
+    let t: RawThread = get_json(&state.http, &token, &format!("threads/{thread_id}"), &params).await?;
+    let Some(m) = t.messages.last() else { return Ok(Vec::new()) };
+    if m.label_ids.iter().any(|l| l == "SENT") {
+        return Ok(Vec::new());
+    }
+    Ok(m.payload.as_ref().map(|p| p.headers.iter().map(|h| (h.name.to_ascii_lowercase(), decode_mime_words(&h.value))).collect()).unwrap_or_default())
+}
+
 pub async fn get_thread(
     state: &AppState,
     id: &str,

@@ -341,3 +341,19 @@ kbd { padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; backg
 .qr-foot button.small { padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; }
 .qr-send { display: inline-flex; align-items: center; gap: 6px; }
 .qr-send .ai { color: inherit; }
+
+/* ===== Autoodpowiedź ===== */
+.autoreply { display: grid; gap: 12px; }
+.ar-dates { display: flex; flex-wrap: wrap; gap: 12px; }
+.ar-dates label, .ar-field { display: grid; gap: 4px; font-size: 13px; }
+.autoreply input[type="date"], .autoreply input[type="text"], .autoreply textarea { padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--ink); font: inherit; }
+.autoreply textarea { resize: vertical; min-height: 110px; line-height: 1.45; }
+.ar-accs { display: grid; gap: 6px; margin: 0; padding: 8px 12px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.ar-accs legend { padding: 0 4px; color: var(--muted); font-size: 12px; }
+
+/* ===== Zaproszenia z kalendarza (.ics) ===== */
+.ics-box { flex-basis: 100%; display: grid; gap: 8px; margin-top: 4px; }
+.ics-ev { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 8px 10px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; background: var(--panel-2); }
+.ics-ev strong { flex-basis: 100%; }
+.ics-ev.cancelled { border-left-color: #b3261e; }
+.ics-ev.cancelled strong { text-decoration: line-through; }

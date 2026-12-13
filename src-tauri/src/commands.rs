@@ -500,6 +500,14 @@ pub struct OutgoingDto {
     /// Hasło klucza (tylko na czas podpisu; nigdzie nie jest zapisywane). Brak = hasło zapamiętane przez gpg-agent.
     #[serde(default)]
     pub pgp_passphrase: Option<String>,
+    /// Wiadomość wysłana automatycznie (autoodpowiedź): dostaje nagłówki Auto-Submitted, żeby inne
+    /// autoodpowiedzi na nią nie odpowiadały (bez pętli).
+    #[serde(default)]
+    pub auto_submitted: bool,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 /// Składa wiadomość z danych z interfejsu. Przy wysyłaniu wymaga co najmniej jednego odbiorcy.
@@ -548,7 +556,16 @@ pub(crate) fn prepare(dto: &OutgoingDto, from: &str, require_to: bool) -> Result
             &nonce,
             &crate::pgp_send::Options { sign: dto.pgp_sign, encrypt: dto.pgp_encrypt, passphrase: dto.pgp_passphrase.as_deref().filter(|p| !p.is_empty()) },
         ),
-        None => compose::build_message(&out, &nonce),
+        None => {
+            let raw = compose::build_message(&out, &nonce)?;
+            if dto.auto_submitted {
+                let mut v = b"Auto-Submitted: auto-replied\r\nX-Auto-Response-Suppress: All\r\n".to_vec();
+                v.extend_from_slice(&raw);
+                Ok(v)
+            } else {
+                Ok(raw)
+            }
+        }
     }
 }
 
@@ -751,6 +768,35 @@ pub async fn preview_attachment(
     preview_bytes(&app, &bytes).await
 }
 
+/// Treść zaproszenia z kalendarza (.ics) jako tekst – do odczytania w interfejsie (nic nie jest uruchamiane
+/// ani zapisywane). Sprawdzamy rozmiar i to, czy to naprawdę plik kalendarza.
+pub(crate) fn ics_text(bytes: &[u8]) -> Result<String, String> {
+    if bytes.len() > 512 * 1024 {
+        return Err("Plik kalendarza jest za duży.".to_string());
+    }
+    let t = String::from_utf8_lossy(bytes);
+    let s = t.trim_start_matches('\u{feff}').trim_start();
+    if !s.get(..15).map_or(false, |h| h.eq_ignore_ascii_case("BEGIN:VCALENDAR")) {
+        return Err("To nie jest plik kalendarza (.ics).".to_string());
+    }
+    Ok(s.to_string())
+}
+
+#[tauri::command]
+pub async fn ics_gmail(state: State<'_, AppState>, message_id: String, attachment_id: String) -> Result<String, String> {
+    let bytes = gmail::download_attachment(&state, &message_id, &attachment_id).await?;
+    ics_text(&bytes)
+}
+
+/// Eksport kalendarza: zapisuje gotowy tekst .ics do katalogu pobranych plików i zwraca ścieżkę.
+#[tauri::command]
+pub fn cal_export(text: String) -> Result<String, String> {
+    ics_text(text.as_bytes())?;
+    let name = format!("RustMail-kalendarz-{}.ics", now_ms() / 1000);
+    let path = remote::save_download(&name, text.as_bytes())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
 /// Wynik zastosowania reguł do wiadomości, które już są w skrzynce.
 #[derive(Serialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -894,6 +940,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ics_text_checks_header() {
+        assert!(ics_text(b"\xef\xbb\xbfBEGIN:VCALENDAR\r\nEND:VCALENDAR").is_ok());
+        assert!(ics_text(b"  begin:vcalendar\nEND:VCALENDAR").is_ok());
+        assert!(ics_text(b"<html>").is_err());
+        assert!(ics_text(b"").is_err());
+    }
+
+    #[test]
     fn reports_name_and_version() {
         let info = build_info(false);
         assert_eq!(info.name, "RustMail");
@@ -922,6 +976,7 @@ mod tests {
             pgp_encrypt: false,
             pgp_attach_key: false,
             pgp_passphrase: None,
+            auto_submitted: false,
         }
     }
 
@@ -1045,6 +1100,22 @@ pub async fn poll_mail(
             store.muted_of(&keys).unwrap_or_default()
         };
         let is_muted = |id: &str| mute_key("g", &email, id).map_or(false, |k| muted.contains(&k));
+        // Autoodpowiedź: nowe, zwykłe wiadomości (bez ostrzeżenia, nie przeniesione przez filtr ani reguły).
+        if !new_ids.is_empty() && crate::autoreply::load(&store).active(&email, now_ms()) {
+            let mut sent = 0usize;
+            for t in page.threads.iter().filter(|t| new_ids.contains(&t.id) && !silenced.contains(&t.id) && t.risk.level == "none") {
+                if sent >= crate::autoreply::MAX_PER_POLL {
+                    break;
+                }
+                let Ok(headers) = gmail::latest_headers(&state, &t.id).await else { continue };
+                let Some(dto) = crate::autoreply::plan(&store, &email, &email, &headers, Some(t.id.clone())) else { continue };
+                if let Ok(raw) = prepare(&dto, &email, true) {
+                    if gmail::send_raw(&state, &raw, dto.thread_id.as_deref()).await.is_ok() {
+                        sent += 1;
+                    }
+                }
+            }
+        }
         if notify_enabled && !new_ids.is_empty() {
             let shown: Vec<&gmail::ThreadSummary> = page
                 .threads
@@ -1057,7 +1128,12 @@ pub async fn poll_mail(
                 .collect();
             if let Some((title, body)) = notify::build_text(&items, show_content) {
                 let target = if shown.len() == 1 { format!("g:{}", shown[0].id) } else { "g:".to_string() };
-                notify::send_click(&app, &title, &body, target);
+                // Szybkie akcje tylko dla jednej, zwykłej wiadomości (bez ostrzeżenia).
+                let quick = match (shown.as_slice(), items.as_slice()) {
+                    ([t], [i]) if !i.risky => Some(notify::Quick::Gmail { id: t.id.clone() }),
+                    _ => None,
+                };
+                notify::send_click(&app, &title, &body, target, quick);
                 notified = items.len();
             }
         }

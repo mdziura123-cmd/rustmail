@@ -523,9 +523,101 @@ pub fn parse_smtp_line(line: &str) -> Option<(u16, bool, String)> {
     Some((code, sep == b'-', line.get(4..).unwrap_or("").to_string()))
 }
 
+/// Czy linia odpowiedzi serwera w trybie IDLE oznacza nową wiadomość (`* 12 EXISTS` albo `* 3 RECENT`).
+pub fn idle_signals_new(line_upper: &str) -> bool {
+    let mut it = line_upper.trim_end().split_whitespace();
+    matches!((it.next(), it.next().map(|n| n.parse::<u32>().is_ok()), it.next(), it.next()), (Some("*"), Some(true), Some("EXISTS" | "RECENT"), None))
+}
+
+/// Czy odpowiedź CAPABILITY zawiera daną możliwość (porównanie całych słów, bez względu na wielkość liter).
+pub fn has_capability(head: &str, cap: &str) -> bool {
+    let up = head.to_ascii_uppercase();
+    let mut words = up.split_whitespace();
+    words.next() == Some("*") && words.next() == Some("CAPABILITY") && words.any(|w| w == cap.to_ascii_uppercase())
+}
+
+/// Temat bez przedrostków odpowiedzi i przekazania („Re:”, „Odp:”, „Fwd:”, „PD:”, „[lista]”…), małymi literami.
+pub fn base_subject(subject: &str) -> String {
+    let mut t = subject.trim().to_lowercase();
+    loop {
+        let before = t.len();
+        if t.starts_with('[') {
+            if let Some(end) = t.find(']') {
+                t = t[end + 1..].trim_start().to_string();
+            }
+        }
+        for pre in ["re:", "odp:", "odp.:", "fw:", "fwd:", "pd:", "aw:", "wg:", "re[", "tr:"] {
+            if let Some(rest) = t.strip_prefix(pre) {
+                // „Re[2]:” – pomijamy licznik w nawiasie.
+                let rest = if pre == "re[" { rest.split_once("]:").map(|(_, r)| r).unwrap_or(rest) } else { rest };
+                t = rest.trim_start().to_string();
+            }
+        }
+        if t.len() == before {
+            break;
+        }
+    }
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Pierwszy identyfikator wiadomości `<...>` w nagłówku (bez nawiasów, małymi literami).
+fn first_msg_id(v: &str) -> Option<String> {
+    let start = v.find('<')?;
+    let end = v[start..].find('>')? + start;
+    let id = v[start + 1..end].trim().to_lowercase();
+    (!id.is_empty() && id.len() <= 300).then_some(id)
+}
+
+/// Klucz rozmowy: korzeń z References, potem In-Reply-To, potem własny Message-ID; bez nagłówków – temat.
+/// Wiadomość bez References, ale z odpowiedziami, ma własny Message-ID jako klucz – odpowiedzi mają go
+/// jako pierwszy element References, więc trafiają do tej samej rozmowy.
+pub fn thread_key(references: Option<&str>, in_reply_to: Option<&str>, message_id: Option<&str>, subject: &str) -> String {
+    if let Some(id) = references.and_then(first_msg_id).or_else(|| in_reply_to.and_then(first_msg_id)).or_else(|| message_id.and_then(first_msg_id)) {
+        return format!("id:{id}");
+    }
+    format!("s:{}", base_subject(subject))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subjects_without_reply_prefixes() {
+        assert_eq!(base_subject("Re: Odp: FWD: Faktura  za grudzień"), "faktura za grudzień");
+        assert_eq!(base_subject("[lista] Re[2]: Spotkanie"), "spotkanie");
+        assert_eq!(base_subject("PD: Oferta"), "oferta");
+        assert_eq!(base_subject("Rezerwacja"), "rezerwacja");
+    }
+
+    #[test]
+    fn thread_keys_follow_references() {
+        let root = thread_key(None, None, Some("<A@x.pl>"), "Plan");
+        let reply = thread_key(Some("<a@x.pl> <b@x.pl>"), Some("<b@x.pl>"), Some("<c@x.pl>"), "Re: Plan");
+        let first_reply = thread_key(None, Some("<a@x.pl>"), Some("<b@x.pl>"), "Re: Plan");
+        assert_eq!(root, "id:a@x.pl");
+        assert_eq!(reply, root);
+        assert_eq!(first_reply, root);
+        assert_eq!(thread_key(None, None, None, "Re: Plan"), "s:plan");
+    }
+
+    #[test]
+    fn idle_new_mail_signals() {
+        assert!(idle_signals_new("* 12 EXISTS\r\n"));
+        assert!(idle_signals_new("* 1 RECENT"));
+        assert!(!idle_signals_new("* 4 EXPUNGE"));
+        assert!(!idle_signals_new("* OK STILL HERE"));
+        assert!(!idle_signals_new("* X EXISTS"));
+        assert!(!idle_signals_new("A0001 OK IDLE TERMINATED"));
+    }
+
+    #[test]
+    fn capability_words() {
+        assert!(has_capability("* CAPABILITY IMAP4rev1 IDLE UIDPLUS", "IDLE"));
+        assert!(has_capability("* capability imap4rev1 idle", "IDLE"));
+        assert!(!has_capability("* CAPABILITY IMAP4rev1 XIDLE", "IDLE"));
+        assert!(!has_capability("* OK IDLE", "IDLE"));
+    }
 
     #[test]
     fn quoting() {

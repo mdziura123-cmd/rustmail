@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errText } from "./api";
 import { holidayOn, isWeekend } from "./holidays";
 import { occurrences, type Occurrence } from "./recur";
 import type { CalEvent } from "./types";
+import { parseIcs, toCalEvent, toIcs } from "./ics";
 
 const DAY = 86_400_000;
 const MONTHS = ["styczeń", "luty", "marzec", "kwiecień", "maj", "czerwiec", "lipiec", "sierpień", "wrzesień", "październik", "listopad", "grudzień"];
@@ -86,6 +87,37 @@ export function CalendarDialog({ onClose, prefill, standalone }: { onClose: () =
   }, [cells]);
   useEffect(load, [load]);
 
+  // Import i eksport pliku .ics (kopia kalendarza albo przeniesienie z/do innego programu).
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [ioMsg, setIoMsg] = useState<string | null>(null);
+  const ALL_TO = new Date(2100, 0, 1).getTime();
+  const exportIcs = async () => {
+    setIoMsg(null);
+    try {
+      const all = await api.calRange(0, ALL_TO);
+      if (all.length === 0) { setIoMsg("Kalendarz jest pusty – nie ma czego eksportować."); return; }
+      const path = await api.calExport(toIcs(all));
+      setIoMsg(`Zapisano ${all.length} wydarzeń do pliku: ${path}`);
+    } catch (e) { setIoMsg(errText(e)); }
+  };
+  const importIcs = async (f: File) => {
+    setIoMsg(null);
+    if (f.size > 2 * 1024 * 1024) { setIoMsg("Plik jest za duży (limit 2 MB)."); return; }
+    try {
+      const found = parseIcs(await f.text()).filter((e) => !e.cancelled);
+      if (found.length === 0) { setIoMsg("W pliku nie ma wydarzeń do zaimportowania."); return; }
+      const have = new Set((await api.calRange(0, ALL_TO)).map((e) => e.title + "|" + e.startMs));
+      let added = 0, dup = 0, bad = 0;
+      for (const e of found.slice(0, 1000)) {
+        const ev = toCalEvent(e);
+        if (have.has(ev.title + "|" + ev.startMs)) { dup++; continue; }
+        try { await api.calSave(ev); have.add(ev.title + "|" + ev.startMs); added++; } catch { bad++; }
+      }
+      setIoMsg(`Zaimportowano: ${added}.` + (dup ? ` Pominięto już istniejące: ${dup}.` : "") + (bad ? ` Nie udało się: ${bad}.` : ""));
+      load();
+    } catch (e) { setIoMsg(errText(e)); }
+  };
+
   useEffect(() => {
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") { if (form) setForm(null); else onClose(); } };
     window.addEventListener("keydown", key);
@@ -158,9 +190,14 @@ export function CalendarDialog({ onClose, prefill, standalone }: { onClose: () =
           <button className="small" aria-label="Następny miesiąc" onClick={() => go(1)}>›</button>
           <button className="small" onClick={goToday}>Dziś</button>
           <span className="grow" />
+          <button className="small" title="Wczytaj wydarzenia z pliku .ics (np. z Google Calendar lub Outlooka)" onClick={() => fileRef.current?.click()}>Importuj .ics</button>
+          <button className="small" title="Zapisz cały kalendarz do pliku .ics w katalogu pobranych" onClick={() => void exportIcs()}>Eksportuj .ics</button>
+          <input ref={fileRef} type="file" accept=".ics,text/calendar" hidden
+            onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void importIcs(f); }} />
           <button onClick={onClose}>Zamknij</button>
         </div>
-        <p className="hint">Czerwone dni to polskie święta wolne od pracy (liczone w programie, także Wielkanoc i Boże Ciało), szare to weekendy. Kalendarz jest lokalny: zapisany tylko na tym komputerze, niepołączony z pocztą ani z żadnym kontem. Wchodzi do kopii zapasowej (Ustawienia → Poczta).</p>
+        <p className="hint">Czerwone dni to polskie święta wolne od pracy (liczone w programie, także Wielkanoc i Boże Ciało), szare to weekendy. Kalendarz jest lokalny: zapisany tylko na tym komputerze, niepołączony z pocztą ani z żadnym kontem. Wchodzi do kopii zapasowej (Ustawienia → Kopia zapasowa).</p>
+        {ioMsg && <p className="hint" role="status">{ioMsg}</p>}
         <div key={`${cursor.getFullYear()}-${cursor.getMonth()}`} className="cal-grid" role="grid" aria-label="Dni miesiąca">
           {WEEK.map((w) => <div key={w} className="cal-dow" role="columnheader">{w}</div>)}
           {cells.map((d) => {

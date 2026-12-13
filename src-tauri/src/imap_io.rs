@@ -218,6 +218,51 @@ impl Conn {
         }
     }
 
+    /// IMAP IDLE: serwer sam zgłasza zmiany w wybranym folderze. Czeka najwyżej `max`; zwraca `true`,
+    /// gdy przyszła nowa wiadomość (EXISTS/RECENT). Na koniec zawsze kończy IDLE poleceniem DONE.
+    async fn idle_wait(&mut self, max: Duration) -> Result<bool, String> {
+        self.n += 1;
+        let tag = format!("A{:04}", self.n);
+        let done_prefix = format!("{tag} ");
+        self.send(format!("{tag} IDLE\r\n").as_bytes()).await?;
+        loop {
+            let r = self.read_resp().await?;
+            if r.head.starts_with('+') {
+                break;
+            }
+            if r.head.starts_with(&done_prefix) {
+                return Err("Serwer odrzucił tryb IDLE.".to_string());
+            }
+        }
+        let deadline = tokio::time::Instant::now() + max;
+        let mut news = false;
+        loop {
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let mut buf: Vec<u8> = Vec::new();
+            match tokio::time::timeout(left, self.r.read_until(b'\n', &mut buf)).await {
+                Err(_) => break,
+                Ok(Err(e)) => return Err(format!("Odczyt z serwera: {e}")),
+                Ok(Ok(0)) => return Err("Serwer zamknął połączenie.".to_string()),
+                Ok(Ok(_)) => {
+                    let line = String::from_utf8_lossy(&buf).to_ascii_uppercase();
+                    if line.starts_with("* BYE") {
+                        return Err("Serwer zakończył połączenie.".to_string());
+                    }
+                    if p::idle_signals_new(&line) {
+                        news = true;
+                        break;
+                    }
+                }
+            }
+        }
+        self.send(b"DONE\r\n").await?;
+        let _ = self.collect(&tag).await?;
+        Ok(news)
+    }
+
     async fn bye(mut self) {
         let _ = tokio::time::timeout(Duration::from_secs(5), self.cmd("LOGOUT")).await;
     }
@@ -412,6 +457,9 @@ pub struct Row {
     pub date_ms: i64,
     pub unread: bool,
     pub starred: bool,
+    /// Klucz rozmowy: identyfikator pierwszej wiadomości wątku (z References / In-Reply-To),
+    /// a bez tych nagłówków – temat bez „Re:”, „Odp:”, „Fwd:”. Wiadomości z tym samym kluczem to jedna rozmowa.
+    pub thread_key: String,
 }
 
 #[derive(Serialize)]
@@ -447,7 +495,7 @@ pub async fn imap_list(store: State<'_, Store>, account: String, folder: String,
 
 async fn fetch_rows(conn: &mut Conn, prefix: &str) -> Result<Vec<Row>, String> {
     let r = conn
-        .ok(&format!("{prefix} (UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE)])"))
+        .ok(&format!("{prefix} (UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES)])"))
         .await?;
     let mut rows: Vec<Row> = Vec::new();
     for u in &r.untagged {
@@ -458,10 +506,18 @@ async fn fetch_rows(conn: &mut Conn, prefix: &str) -> Result<Vec<Row>, String> {
         }
         let hdr = u.lits.first().map(|b| b.as_slice()).unwrap_or(&[]);
         let (h, _) = mailparse::parse_headers(hdr).unwrap_or((Vec::new(), 0));
+        let subject = clip(h.get_first_value("Subject").unwrap_or_default(), 200);
+        let thread_key = p::thread_key(
+            h.get_first_value("References").as_deref(),
+            h.get_first_value("In-Reply-To").as_deref(),
+            h.get_first_value("Message-ID").as_deref(),
+            &subject,
+        );
         rows.push(Row {
             uid,
             from: clip(h.get_first_value("From").unwrap_or_default(), 120),
-            subject: clip(h.get_first_value("Subject").unwrap_or_default(), 200),
+            thread_key,
+            subject,
             date_ms: date_ms(h.get_first_value("Date")),
             unread: !info.flags.iter().any(|f| f.eq_ignore_ascii_case("\\Seen")),
             starred: info.flags.iter().any(|f| f.eq_ignore_ascii_case("\\Flagged")),
@@ -871,6 +927,23 @@ async fn fetch_raw(conn: &mut Conn, folder: &str, uid: u32) -> Result<Vec<u8>, S
 }
 
 /// Początek treści wiadomości do lokalnej oceny spamu: pierwsze ~30 KB, bez zmiany flag (PEEK).
+/// Zaproszenie z kalendarza (.ics) z wiadomości IMAP jako tekst.
+#[tauri::command]
+pub async fn imap_ics(account: String, folder: String, uid: u32, index: u32) -> Result<String, String> {
+    if uid == 0 {
+        return Err("Niepoprawny numer wiadomości.".to_string());
+    }
+    let creds = load(&account)?;
+    let mut conn = open(&creds).await?;
+    let res = fetch_raw(&mut conn, &folder, uid).await;
+    conn.bye().await;
+    let raw = res?;
+    let mail = mailparse::parse_mail(&raw).map_err(|e| format!("Nie udało się odczytać wiadomości: {e}"))?;
+    let mut counter = 0usize;
+    let bytes = find_att(&mail, &mut counter, index as usize).ok_or("Nie znaleziono załącznika w tej wiadomości.")?;
+    crate::commands::ics_text(&bytes)
+}
+
 async fn fetch_preview(conn: &mut Conn, folder: &str, uid: u32) -> Result<spam_io::ImapDetail, String> {
     conn.select(folder).await?;
     let r = conn.ok(&format!("UID FETCH {uid} (BODY.PEEK[]<0.{PREVIEW_BYTES}>)")).await?;
@@ -1174,6 +1247,16 @@ async fn sender_spam_inner(conn: &mut Conn, email: &str, apply: bool) -> Result<
     Ok(out)
 }
 
+/// Nagłówki wiadomości potrzebne autoodpowiedzi (nazwy małymi literami); folder musi być wybrany.
+async fn reply_headers(conn: &mut Conn, uid: u32) -> Result<Vec<(String, String)>, String> {
+    let r = conn
+        .ok(&format!("UID FETCH {uid} (BODY.PEEK[HEADER.FIELDS (FROM REPLY-TO SUBJECT MESSAGE-ID REFERENCES AUTO-SUBMITTED PRECEDENCE LIST-ID LIST-UNSUBSCRIBE X-AUTO-RESPONSE-SUPPRESS)])"))
+        .await?;
+    let hdr = r.untagged.iter().find_map(|u| u.lits.first()).map(|b| b.as_slice()).unwrap_or(&[]);
+    let (h, _) = mailparse::parse_headers(hdr).map_err(|e| e.to_string())?;
+    Ok(h.iter().map(|x| (x.get_key().to_ascii_lowercase(), x.get_value())).collect())
+}
+
 // ---------- Sprawdzanie poczty w tle: filtr spamu i powiadomienia ----------
 
 #[derive(Serialize)]
@@ -1300,6 +1383,27 @@ async fn poll_inner(
         app.state::<Store>().muted_of(&keys).unwrap_or_default()
     };
     let is_muted = |subject: &str| crate::commands::mute_key("i", account, subject).map_or(false, |k| muted.contains(&k));
+    // Autoodpowiedź na nowe wiadomości w Odebranych (bez przeniesionych przez filtr i reguły).
+    {
+        use tauri::Manager as _;
+        let store = app.state::<Store>();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+        if !new_ids.is_empty() && crate::autoreply::load(&store).active(account, now) {
+            let fresh: Vec<u32> = remaining
+                .iter()
+                .filter(|r| new_ids.contains(&r.uid.to_string()) && !silenced.contains(&r.uid))
+                .map(|r| r.uid)
+                .take(crate::autoreply::MAX_PER_POLL)
+                .collect();
+            if !fresh.is_empty() && conn.select(&inbox).await.is_ok() {
+                for uid in fresh {
+                    let Ok(headers) = reply_headers(conn, uid).await else { continue };
+                    let Some(dto) = crate::autoreply::plan(&store, account, account, &headers, None) else { continue };
+                    let _ = imap_send(account.to_string(), dto).await;
+                }
+            }
+        }
+    }
     if notify_enabled && !new_ids.is_empty() {
         let shown: Vec<&&&Row> = remaining
             .iter()
@@ -1307,7 +1411,11 @@ async fn poll_inner(
             .collect();
         let items: Vec<notify::Item> = shown.iter().map(|r| notify::Item { sender: &r.from, subject: &r.subject, risky: false }).collect();
         if let Some((title, body)) = notify::build_text(&items, show_content) {
-            notify::send_click(app, &title, &body, format!("i:{account}"));
+            let quick = match shown.as_slice() {
+                [r] => Some(notify::Quick::Imap { account: account.to_string(), folder: inbox.clone(), uid: r.uid }),
+                _ => None,
+            };
+            notify::send_click(app, &title, &body, format!("i:{account}"), quick);
             notified = items.len();
         }
     }
@@ -1642,4 +1750,93 @@ async fn save_copy(creds: &Creds, raw: &[u8]) -> Result<(), String> {
     .await;
     conn.bye().await;
     res
+}
+
+// ---------- IMAP IDLE: natychmiastowe zgłoszenia nowej poczty ----------
+//
+// Dla wskazanych kont utrzymujemy jedno połączenie w trybie IDLE na skrzynce odbiorczej. Serwer sam zgłasza
+// nową wiadomość, a interfejs dostaje zdarzenie `imap-new` z adresem konta i od razu sprawdza pocztę zwykłą
+// drogą (reguły, filtr spamu, powiadomienia). To tylko sygnał – nic nie jest tu pobierane ani zapisywane.
+// Interfejs decyduje, które konta mają IDLE (np. tylko aktywne, gdy okno jest otwarte – jak przy sprawdzaniu).
+// Serwer bez IDLE po prostu zostaje przy sprawdzaniu co minutę.
+
+fn idle_wanted() -> &'static std::sync::Mutex<Vec<String>> {
+    static W: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> = std::sync::OnceLock::new();
+    W.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+static IDLE_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Ustawia konta, dla których działa IDLE (pusta lista wyłącza). Pierwsze wywołanie uruchamia nadzorcę.
+#[tauri::command]
+pub fn imap_idle_set(app: tauri::AppHandle, accounts: Vec<String>) {
+    let known: Vec<String> = all().map(|v| v.into_iter().map(|c| c.email).collect()).unwrap_or_default();
+    let mut want: Vec<String> = accounts.into_iter().filter(|a| known.contains(a)).collect();
+    want.sort();
+    want.dedup();
+    if let Ok(mut w) = idle_wanted().lock() {
+        *w = want;
+    }
+    if !IDLE_STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        tauri::async_runtime::spawn(idle_supervisor(app));
+    }
+}
+
+async fn idle_supervisor(app: tauri::AppHandle) {
+    let mut running: std::collections::HashMap<String, tauri::async_runtime::JoinHandle<()>> = std::collections::HashMap::new();
+    loop {
+        let want: Vec<String> = idle_wanted().lock().map(|w| w.clone()).unwrap_or_default();
+        running.retain(|a, h| {
+            if want.contains(a) {
+                true
+            } else {
+                h.abort();
+                false
+            }
+        });
+        for a in &want {
+            if !running.contains_key(a) {
+                running.insert(a.clone(), tauri::async_runtime::spawn(idle_account(app.clone(), a.clone())));
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+/// Pętla jednego konta: po błędzie łączy się ponownie z rosnącym odstępem (30 s … 15 min).
+async fn idle_account(app: tauri::AppHandle, account: String) {
+    let mut wait = Duration::from_secs(30);
+    loop {
+        match idle_session(&app, &account).await {
+            Ok(false) => return, // serwer nie obsługuje IDLE – zostaje zwykłe sprawdzanie co minutę
+            Ok(true) => wait = Duration::from_secs(30),
+            Err(_) => {}
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(15 * 60));
+    }
+}
+
+/// Jedna sesja IDLE (do ok. 2 godzin, potem świeże połączenie). `Ok(false)` = serwer nie ma IDLE.
+async fn idle_session(app: &tauri::AppHandle, account: &str) -> Result<bool, String> {
+    use tauri::Emitter;
+    let creds = load(account)?;
+    let mut conn = open(&creds).await?;
+    let caps = conn.ok("CAPABILITY").await?;
+    if !caps.untagged.iter().any(|u| p::has_capability(&u.head, "IDLE")) {
+        conn.bye().await;
+        return Ok(false);
+    }
+    let folders = list_folders(&mut conn).await?;
+    let inbox = folders.iter().find(|f| f.role == "inbox").map(|f| f.name.clone()).unwrap_or_else(|| "INBOX".to_string());
+    conn.select(&inbox).await?;
+    // RFC 2177 zaleca odnawianie IDLE co najwyżej co 29 minut.
+    for _ in 0..4 {
+        if conn.idle_wait(Duration::from_secs(25 * 60)).await? {
+            let _ = app.emit("imap-new", account.to_string());
+            // Krótka przerwa, żeby seria wiadomości dała jedno sprawdzenie.
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+    }
+    conn.bye().await;
+    Ok(true)
 }

@@ -24,6 +24,7 @@ import { EmptyState, emptyFor, ListSkeleton } from "./Empty";
 import { printReader } from "./printing";
 import { dragSource, RowActions, usePullRefresh, type DragMail, type dropTarget, type RowAct, type swipeRow } from "./rowExtras";
 import { QuickReply } from "./QuickReply";
+import { getThreadView, groupRows, setThreadView } from "./threads";
 
 const FOLDER_ICON = Object.fromEntries(FOLDERS.map((f) => [f.id, f])) as Record<string, (typeof FOLDERS)[number]>;
 const OTHER_ICON = "M3 7h7l2 2h9v10H3z";
@@ -225,6 +226,11 @@ export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSele
   const label = imap.unreadView ? "Nieprzeczytane" : imap.term ? `Wyniki: „${imap.term}”` : (folderDisplay(imap.folders)[imap.folder]?.label ?? "");
   const levels = usePrioLevels();
   const pull = usePullRefresh(() => (onPullRefresh ?? imap.refresh)());
+  // Rozmowy: wiadomości z tym samym wątkiem pod jednym wierszem (z licznikiem); rozwinięcie pokazuje resztę.
+  const [threaded, setThreaded] = useState(getThreadView);
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
+  const groups = threaded ? groupRows(imap.rows) : imap.rows.map((r) => ({ key: "uid:" + r.uid, rows: [r] }));
+  const toggleGroup = (k: string) => setOpen((prev) => { const n = new Set(prev); if (n.has(k)) n.delete(k); else n.add(k); return n; });
   return (
     <section className="list" aria-label="Lista wiadomości" {...pull.handlers}>
       {pull.indicator}
@@ -232,6 +238,12 @@ export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSele
         {menuButton}
         <h2>{label}{imap.account ? ` · ${imap.account}` : ""}</h2>
         <FlagsFirstToggle />
+        <button className={"small thr-mode" + (threaded ? " on" : "")} aria-pressed={threaded}
+          title={threaded ? "Pokaż każdą wiadomość osobno" : "Grupuj wiadomości w rozmowy"}
+          onClick={() => { const v = !threaded; setThreaded(v); setThreadView(v); }}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h12v8H8l-4 3zM10 16h6l4 3v-8h-2" /></svg>
+          <span>Rozmowy</span>
+        </button>
         <ReceiveButton busy={imap.loading} onClick={imap.refresh} />
       </header>
       {imap.err && <p className="error pad" role="alert">{imap.err}</p>}
@@ -250,18 +262,33 @@ export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSele
       {imap.loading && !imap.err && imap.rows.length === 0 && <ListSkeleton />}
       {!imap.loading && !imap.err && imap.rows.length === 0 && <EmptyState {...emptyFor(imap.unreadView ? "unread" : role, Boolean(imap.term))} />}
       <ul>
-        {imap.rows.map((r) => (
-          <li key={r.uid} className={selected.has(r.uid) ? "picked" : ""} {...rowSwipe?.(r)}>
-            <button className={"row" + (r.uid === openUid ? " active" : "") + (r.unread ? " unread" : "")}
-              aria-pressed={selected.has(r.uid)} {...(rowDrag ? dragSource(() => rowDrag(r)) : {})}
-              onClick={(e) => onRowClick(e, r)} {...cm.bind(() => rowMenu(r))}>
-              <span className="who">{r.unread && <i className="udot" role="img" aria-label="Nieprzeczytana" />}{r.from}</span>
-              <span className="when"><PrioFlag level={levels[imapPrioKey(imap.account ?? "", imap.folder, r.uid)] ?? 0} />{r.starred ? "★ " : ""}{fmtDate(r.dateMs)}</span>
-              <span className="subj">{r.subject || "(bez tematu)"}</span>
-            </button>
-            {rowActs && <RowActions acts={rowActs(r)} />}
-          </li>
-        ))}
+        {groups.flatMap((g) => {
+          const expanded = open.has(g.key);
+          const extra = g.rows.length - 1;
+          return g.rows.map((r, i) => {
+            if (i > 0 && !expanded) return null;
+            const head = i === 0;
+            const unread = head && !expanded ? g.rows.some((x) => x.unread) : r.unread;
+            return (
+              <li key={r.uid} className={(selected.has(r.uid) ? "picked" : "") + (head ? "" : " thr-child") + (head && extra > 0 ? " thr-head" : "")} {...rowSwipe?.(r)}>
+                <button className={"row" + (r.uid === openUid ? " active" : "") + (unread ? " unread" : "")}
+                  aria-pressed={selected.has(r.uid)} {...(rowDrag ? dragSource(() => rowDrag(r)) : {})}
+                  onClick={(e) => onRowClick(e, r)} {...cm.bind(() => rowMenu(r))}>
+                  <span className="who">{unread && <i className="udot" role="img" aria-label="Nieprzeczytana" />}{r.from}</span>
+                  <span className="when"><PrioFlag level={levels[imapPrioKey(imap.account ?? "", imap.folder, r.uid)] ?? 0} />{r.starred ? "★ " : ""}{fmtDate(r.dateMs)}</span>
+                  <span className="subj">{r.subject || "(bez tematu)"}</span>
+                </button>
+                {head && extra > 0 && (
+                  <button className="thr-count" aria-expanded={expanded} onClick={() => toggleGroup(g.key)}
+                    title={expanded ? "Zwiń rozmowę" : `Pokaż całą rozmowę (${g.rows.length} wiadomości)`}>
+                    {g.rows.length}<svg viewBox="0 0 24 24" aria-hidden="true"><path d={expanded ? "M6 15l6-6 6 6" : "M6 9l6 6 6-6"} /></svg>
+                  </button>
+                )}
+                {rowActs && <RowActions acts={rowActs(r)} />}
+              </li>
+            );
+          });
+        })}
       </ul>
       {imap.next !== null && <button className="more" disabled={imap.loading} onClick={imap.more}>{imap.loading ? "Wczytywanie…" : "Wczytaj więcej"}</button>}
       {cm.menu}
@@ -270,6 +297,9 @@ export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSele
 }
 
 interface ReaderProps {
+  /** Pozostałe wiadomości tej rozmowy w folderze (od najnowszej) i otwieranie jednej z nich. */
+  thread?: ImapRow[];
+  onOpenUid?: (uid: number) => void;
   /** Szybka odpowiedź spod wiadomości (tekst, czy wszystkim, czy wysłać od razu). */
   onQuickReply?: (m: ImapMsg, text: string, all: boolean, send: boolean) => void;
   /** Przycisk „Wróć do listy” w wąskim układzie okna. */
@@ -299,7 +329,7 @@ interface ReaderProps {
   onSenderSpam?: (moved: number) => void;
 }
 
-export function ImapReader({ account, folder, role, uid, onChanged, onCompose, onCalendar, onMoved, onEditDraft, pending, onPendingDone, onMail, onSenderSpam, keys = true, backButton, onQuickReply }: ReaderProps) {
+export function ImapReader({ account, folder, role, uid, onChanged, onCompose, onCalendar, onMoved, onEditDraft, pending, onPendingDone, onMail, onSenderSpam, keys = true, backButton, onQuickReply, thread, onOpenUid }: ReaderProps) {
   const [msg, setMsg] = useState<ImapMsg | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -422,6 +452,19 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
             </div>
           </header>
           <RiskBanner messages={[toView(msg)]} dismissed={!!msg.dismissed} onSafe={(safe) => void markSafe(safe)} />
+          {thread && thread.length > 1 && onOpenUid && (
+            <nav className="thr-strip" aria-label="Wiadomości tej rozmowy">
+              <span className="thr-label">Rozmowa ({thread.length}):</span>
+              {[...thread].reverse().map((t) => (
+                <button key={t.uid} className={"thr-item" + (t.uid === msg.uid ? " current" : "") + (t.unread ? " unread" : "")}
+                  aria-current={t.uid === msg.uid} disabled={t.uid === msg.uid} onClick={() => onOpenUid(t.uid)}
+                  title={`${t.from} – ${fmtFull(t.dateMs)}`}>
+                  <span className="thr-from">{t.from.replace(/\s*<[^>]*>\s*$/, "").replace(/^"|"$/g, "") || t.from}</span>
+                  <span className="thr-date">{fmtDate(t.dateMs)}</span>
+                </button>
+              ))}
+            </nav>
+          )}
           <div className="thread">
             <article className={"bubble received wide" + (!msg.dismissed && msg.risk && msg.risk.level !== "none" ? " risk-" + msg.risk.level : "")}>
               <div className="bubble-head">
@@ -442,6 +485,7 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
                   strict={strict}
                   dl={(a) => api.imapDownload(account, folder, msg.uid, Number(a.id), a.name)}
                   pv={(a) => api.imapPreview(account, folder, msg.uid, Number(a.id))}
+                  ics={(a) => api.imapIcs(account, folder, msg.uid, Number(a.id))}
                 />
               </PgpMessage>
             </article>

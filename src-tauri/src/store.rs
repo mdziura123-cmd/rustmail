@@ -365,6 +365,15 @@ impl Store {
         self.with(|c| c.query_row(GET_META, [key], |r| r.get::<_, String>(0)).optional())
     }
 
+    /// Ustawienie zapisane w zaszyfrowanej bazie (np. autoodpowiedź).
+    pub fn meta_value(&self, key: &str) -> Option<String> {
+        self.meta(key)
+    }
+
+    pub fn set_meta_value(&self, key: &str, value: &str) -> Result<(), String> {
+        self.set_meta(key, value)
+    }
+
     /// Kopia robocza pisanej wiadomości – w zaszyfrowanej bazie (nie w localStorage).
     pub fn backup_set(&self, value: &str) -> Result<(), String> {
         self.set_meta("compose_backup", value)

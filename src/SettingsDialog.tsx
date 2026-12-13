@@ -13,6 +13,7 @@ import { DENSITIES, getDensity, getLabels, getScale, getUndo, setDensity, setLab
 import { BINDINGS, customKeys, keyLabel, keyOf, keysVersion, resetKeys, setKey, subscribeKeys } from "./shortcuts";
 import { isThemeId, THEMES, type ThemeId } from "./themes";
 import { getMailDark, setMailDark } from "./readerPrefs";
+import { AutoReplySettings } from "./AutoReplySettings";
 import { getProvider, PROVIDERS, setProvider, type Provider } from "./translateProviders";
 import type { Account, ImapAccount } from "./types";
 
@@ -55,6 +56,7 @@ const TABS = [
   { id: "accounts", label: "Konta", icon: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8M4 21c0-4 4-6 8-6s8 2 8 6" },
   { id: "mail", label: "Poczta", icon: "M3 6h18v12H3zM3 7l9 7 9-7" },
   { id: "contacts", label: "Książka adresów", icon: "M5 3h13v18H5zM3 7h4M3 12h4M3 17h4M11.5 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4M8.5 16c0-1.7 1.4-3 3-3s3 1.3 3 3" },
+  { id: "autoreply", label: "Autoodpowiedź", icon: "M4 6h16v10H8l-4 4zM9 11h6M12 8v6" },
   { id: "translate", label: "Tłumacz", icon: "M4 5h8M8 3v2M6 5c0 4 3 7 6 8M10 5c0 4-3 7-6 8M13 21l4-9 4 9M14.5 18h5" },
   { id: "weather", label: "Pogoda", icon: "M7 18h10a4 4 0 0 0 0-8 6 6 0 0 0-11.5 1.5A3.3 3.3 0 0 0 7 18z" },
   { id: "spam", label: "Filtr spamu", icon: "M12 3l9 16H3zM12 10v4M12 17h.01" },
@@ -75,6 +77,7 @@ const KEYWORDS: Record<Tab, string> = {
   accounts: "konto gmail wp imap dodaj wyloguj",
   mail: "podpis listy nadawców offline import mbox eml reguły szablony",
   contacts: "adresy kontakty książka",
+  autoreply: "urlop autoodpowiedź nieobecność automatyczna odpowiedź wakacje out of office",
   translate: "tłumacz tłumaczenie deepl google microsoft klucz api",
   weather: "pogoda miasto temperatura",
   spam: "spam filtr silniki domeny",
@@ -497,6 +500,7 @@ export function SettingsDialog(p: Props) {
               </>
             )}
             {tab === "contacts" && <Card solo><AddressBook /></Card>}
+            {tab === "autoreply" && <Card><AutoReplySettings accounts={[...p.gmail.map((a) => a.email), ...p.imap.map((a) => a.email)]} /></Card>}
             {tab === "translate" && <Card title="Angielski → polski"><TranslateSettings /></Card>}
             {tab === "weather" && <Card solo><WeatherSettings /></Card>}
             {tab === "spam" && (

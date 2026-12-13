@@ -60,6 +60,7 @@ import "./styles.css";
 import "./compose.css";
 import { printReader } from "./printing";
 import { QuickReply, quickHtml } from "./QuickReply";
+import { getThreadView, threadOf } from "./threads";
 import { dragSource, dropTarget, RowActions, swipeRow, usePullRefresh, type DragMail, type RowAct } from "./rowExtras";
 
 type Theme = ThemeId;
@@ -1017,6 +1018,34 @@ export default function App() {
   // Gdy okno wraca (z zasobnika lub po minimalizacji), odśwież otwarty folder, żeby były widoczne nowe wiadomości.
   const imapViewRef = useRef(imap);
   imapViewRef.current = imap;
+  // IMAP IDLE: serwer od razu zgłasza nową pocztę. Konta wybieramy tak samo jak przy sprawdzaniu:
+  // przy otwartym oknie i „tylko aktywne konto” – tylko to, na którym pracujesz; w tle – wszystkie.
+  useEffect(() => {
+    const apply = () => {
+      const accs = imapRef.current.map((a) => a.email);
+      const want = bgRef.current.activeOnly && !windowHidden() ? accs.filter((a) => bgRef.current.view === "imap:" + a) : accs;
+      void api.imapIdleSet(want).catch(() => undefined);
+    };
+    apply();
+    document.addEventListener("visibilitychange", apply);
+    return () => document.removeEventListener("visibilitychange", apply);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [imapKey, view, activeOnly]);
+  useEffect(() => {
+    const offs: (() => void)[] = [];
+    let dead = false;
+    const keep = (p: Promise<() => void>) => { p.then((f) => { if (dead) f(); else offs.push(f); }).catch(() => undefined); };
+    // Nowa poczta zgłoszona przez IDLE: sprawdzamy od razu (reguły, spam, powiadomienia) i odświeżamy otwartą listę.
+    keep(listen<string>("imap-new", (e) => {
+      logEvent("IMAP " + String(e.payload), "Serwer zgłosił nową wiadomość (IDLE).");
+      void updateGate.run(imapPollOnce).then(() => { if (imapAccountRef.current === e.payload) imapViewRef.current.refresh(); });
+    }));
+    // Akcja wykonana z powiadomienia (przeczytana / archiwizuj): odświeżamy widok.
+    keep(listen("mail-changed", () => {
+      if (imapAccountRef.current) imapViewRef.current.refresh(); else reloadRef.current();
+    }));
+    return () => { dead = true; offs.forEach((f) => f()); };
+  }, [imapPollOnce]);
   useEffect(() => {
     let lastShow = 0;
     const onShow = () => {
@@ -1670,7 +1699,8 @@ export default function App() {
               onBulk={(a) => void imapBulk(a)} rowMenu={imapRowMenu} menuButton={menuBtn}
               rowActs={imapActs} rowSwipe={imapSwipe} rowDrag={imapDrag} onPullRefresh={() => void imap.refresh()} />
             <div className="handle" onPointerDown={mid.onPointerDown} role="separator" aria-orientation="vertical" />
-            {compose ? <main className="reader" aria-label="Nowa wiadomość">{composeNode}</main> : <ImapReader backButton={backBtn(() => setImapUid(null))} account={imapAccount} folder={imap.folder} role={imapRole} uid={imapUid} keys={imapSel.size === 0} pending={imapPending} onPendingDone={() => setImapPending(null)}
+            {compose ? <main className="reader" aria-label="Nowa wiadomość">{composeNode}</main> : <ImapReader backButton={backBtn(() => setImapUid(null))} thread={getThreadView() ? threadOf(imap.rows, imapUid) : undefined}
+              onOpenUid={(u) => { setImapSel(new Set()); setImapUid(u); }} account={imapAccount} folder={imap.folder} role={imapRole} uid={imapUid} keys={imapSel.size === 0} pending={imapPending} onPendingDone={() => setImapPending(null)}
               onCompose={(k, m) => composeFromImap(imapAccount, k, m)}
               onQuickReply={(m, text, all, send) => composeFromImap(imapAccount, all ? "replyAll" : "reply", m, { text, send })}
               onMail={(to, sub, b) => composeTo("imap:" + imapAccount, to, sub, b)}

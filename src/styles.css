@@ -663,3 +663,23 @@ img.emo.big { width: 26px; height: 26px; vertical-align: middle; margin: 0; }
 /* ===== Duże listy: przeglądarka rysuje tylko widoczne wiersze ===== */
 .list > ul > li { content-visibility: auto; contain-intrinsic-size: auto 76px; }
 :root.density-compact .list > ul > li { contain-intrinsic-size: auto 48px; }
+
+/* ===== Rozmowy na koncie IMAP ===== */
+.thr-mode { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 12px; }
+.thr-mode svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
+.thr-mode.on { color: var(--accent); border-color: var(--accent); }
+.thr-count { position: absolute; right: 12px; bottom: 8px; z-index: 1; display: inline-flex; align-items: center; gap: 2px; padding: 1px 4px 1px 7px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel-2); color: var(--muted); font-size: 11.5px; font-weight: 700; }
+.thr-count:hover { color: var(--accent); border-color: var(--accent); }
+.thr-count svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.list li.thr-head .row .subj { padding-right: 48px; }
+.list li.thr-child .row { padding-left: 34px; background: var(--panel-2); }
+.list li.thr-child .row::before { content: ""; position: absolute; left: 20px; top: 0; bottom: 0; border-left: 2px solid var(--line); }
+.list li.thr-child .row { position: relative; }
+.thr-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.thr-label { color: var(--muted); font-size: 12px; font-weight: 600; margin-right: 2px; }
+.thr-item { display: inline-flex; gap: 6px; align-items: baseline; max-width: 240px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel-2); font-size: 12px; }
+.thr-item:hover:not(:disabled) { border-color: var(--accent); }
+.thr-item.current { border-color: var(--accent); color: var(--accent); font-weight: 600; cursor: default; opacity: 1; }
+.thr-item.unread .thr-from { font-weight: 700; }
+.thr-from { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thr-date { color: var(--muted); flex-shrink: 0; }

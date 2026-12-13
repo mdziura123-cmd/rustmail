@@ -122,22 +122,43 @@ pub fn send(title: &str, body: &str) -> Result<(), String> {
     }
 }
 
+/// Pojedyncza wiadomość z powiadomienia, na której można wykonać szybką akcję bez otwierania okna.
+#[derive(Clone)]
+pub enum Quick {
+    Gmail { id: String },
+    Imap { account: String, folder: String, uid: u32 },
+}
+
+/// Akcje dostępne w dymku powiadomienia (nazwa wewnętrzna, napis na przycisku).
+pub const QUICK_ACTIONS: [(&str, &str); 2] = [("read", "Oznacz jako przeczytaną"), ("archive", "Archiwizuj")];
+
 /// Powiadomienie, którego kliknięcie pokazuje okno aplikacji i wysyła do interfejsu zdarzenie `open-mail`
-/// z opisem wiadomości (`g:identyfikator` dla Gmaila, `i:konto` dla IMAP). Czekanie na kliknięcie odbywa się
+/// z opisem wiadomości (`g:identyfikator` dla Gmaila, `i:konto` dla IMAP). Gdy powiadomienie dotyczy jednej
+/// wiadomości (`quick`), ma też przyciski „Oznacz jako przeczytaną” i „Archiwizuj” – akcja wykonuje się w tle,
+/// a interfejs dostaje zdarzenie `mail-changed`, żeby odświeżyć listę. Czekanie na kliknięcie odbywa się
 /// w osobnym wątku; starsze `notify-send` bez obsługi akcji dostaje zwykłe powiadomienie.
-pub fn send_click(app: &tauri::AppHandle, title: &str, body: &str, target: String) {
+pub fn send_click(app: &tauri::AppHandle, title: &str, body: &str, target: String, quick: Option<Quick>) {
     use tauri::Emitter;
     let (app, t, b) = (app.clone(), title.to_string(), body.to_string());
     std::thread::spawn(move || {
         let mut cmd = command(&t, &b);
-        cmd.arg("--action=default=Otwórz").arg("--wait");
+        cmd.arg("--action=default=Otwórz");
+        if quick.is_some() {
+            for (id, label) in QUICK_ACTIONS {
+                cmd.arg(format!("--action={id}={label}"));
+            }
+        }
+        cmd.arg("--wait");
         let mut cmd = finish(cmd, &t, &b);
         cmd.stdout(std::process::Stdio::piped());
         match cmd.output() {
             Ok(out) if out.status.success() => {
-                if String::from_utf8_lossy(&out.stdout).trim() == "default" {
+                let picked = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                if picked == "default" {
                     crate::background::show_main(&app);
                     let _ = app.emit("open-mail", target);
+                } else if let (Some(q), true) = (quick, QUICK_ACTIONS.iter().any(|(id, _)| *id == picked)) {
+                    run_quick(app, q, picked);
                 }
             }
             _ => {
@@ -147,12 +168,38 @@ pub fn send_click(app: &tauri::AppHandle, title: &str, body: &str, target: Strin
     });
 }
 
+/// Wykonuje akcję z powiadomienia (w tle, bez pokazywania okna) i prosi interfejs o odświeżenie listy.
+fn run_quick(app: tauri::AppHandle, q: Quick, action: String) {
+    use tauri::{Emitter, Manager};
+    tauri::async_runtime::spawn(async move {
+        let res = match &q {
+            Quick::Gmail { id } => {
+                let state = app.state::<crate::auth::AppState>();
+                crate::gmail::thread_action(&state, id, &action).await
+            }
+            Quick::Imap { account, folder, uid } => {
+                crate::imap_io::imap_act(account.clone(), folder.clone(), *uid, action.clone()).await.map(|_| ())
+            }
+        };
+        if let Err(e) = res {
+            let _ = send("Nie udało się wykonać akcji", &e);
+        }
+        let _ = app.emit("mail-changed", ());
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn quick_actions_are_known_commands() {
+        let ids: Vec<&str> = QUICK_ACTIONS.iter().map(|(id, _)| *id).collect();
+        assert_eq!(ids, ["read", "archive"]);
     }
 
     #[test]

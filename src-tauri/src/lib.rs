@@ -1,4 +1,5 @@
 mod accounts;
+mod autoreply;
 mod printing;
 mod auth;
 mod background;
@@ -253,6 +254,12 @@ pub fn run() {
             calendar::cal_due,
             calwin::open_calendar_window,
             printing::print_page,
+            imap_io::imap_idle_set,
+            autoreply::autoreply_get,
+            autoreply::autoreply_set,
+            commands::ics_gmail,
+            commands::cal_export,
+            imap_io::imap_ics,
             calwin::cal_take_prefill,
             calwin::close_calendar_window,
             backup::sync_get,
