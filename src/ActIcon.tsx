@@ -43,6 +43,7 @@ const PATHS = {
   seal: "M12 3l2 2h3v3l2 2-2 2v3h-3l-2 2-2-2H7v-3l-2-2 2-2V5h3zM9.5 10.5l2 2 3.5-3.5",
   key: "M15 3a6 6 0 1 0 0 12 6 6 0 0 0 0-12M10.5 13.5 3 21M6 18l2 2M15 7.5h.01",
   print: "M6 9V3h12v6M6 18H4v-7h16v7h-2M7 14h10v7H7z",
+  more: "M5 12h.01M12 12h.01M19 12h.01",
 } as const;
 
 export type ActIconName = keyof typeof PATHS;
@@ -54,7 +55,7 @@ const LABELS: Partial<Record<ActIconName, string>> = {
   star: "Gwiazdka", label: "Etykieta", edit: "Edytuj", expand: "Rozwiń", collapse: "Zwiń", selectAll: "Zaznacz",
   clear: "Zamknij", save: "Zapisz", send: "Wyślij", attach: "Załącznik", flag: "Flaga", filter: "Filtr", copy: "Kopiuj",
   paste: "Wklej", clock: "Zaplanuj", plus: "Dodaj", calendar: "Data", search: "Szukaj", dict: "Słownik", user: "Konto",
-  bell: "Wycisz", mute: "Wyciszone", ban: "Zablokuj", lock: "Szyfruj", seal: "Podpisz", key: "Klucz", print: "Drukuj",
+  bell: "Wycisz", mute: "Wyciszone", ban: "Zablokuj", lock: "Szyfruj", seal: "Podpisz", key: "Klucz", print: "Drukuj", more: "Więcej",
 };
 
 export function ActIcon({ n, filled }: { n: ActIconName; filled?: boolean }) {

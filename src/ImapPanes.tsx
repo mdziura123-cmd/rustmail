@@ -333,6 +333,7 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
   const [msg, setMsg] = useState<ImapMsg | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const more = useContextMenu();
   useEffect(() => { setNote(null); }, [uid]);
   const [loading, setLoading] = useState(false);
   useEffect(() => {
@@ -429,27 +430,40 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
         <>
           <header className="reader-head">
             <h2>{msg.subject || "(bez tematu)"}</h2>
-            <div className="tools actions" role="toolbar" aria-label="Akcje na wiadomości">
-              {role === "drafts" && onEditDraft && <button title="Edytuj wersję roboczą" aria-label="Edytuj wersję roboczą" className="primary" onClick={() => onEditDraft(msg)}><ActIcon n="edit"/></button>}
-              <button title="Odpowiedz nadawcy (r)" aria-label="Odpowiedz nadawcy (r)" className={role === "drafts" ? "" : "primary"} onClick={() => onCompose("reply", msg)}><ActIcon n="reply"/></button>
-              <button title="Odpowiedz wszystkim (a)" aria-label="Odpowiedz wszystkim (a)" onClick={() => onCompose("replyAll", msg)}><ActIcon n="replyAll"/></button>
-              <button title="Przekaż dalej (f)" aria-label="Przekaż dalej (f)" onClick={() => onCompose("forward", msg)}><ActIcon n="forward"/></button>
-              <button title="Drukuj lub zapisz jako PDF (Ctrl+P)" aria-label="Drukuj lub zapisz jako PDF" onClick={() => void printReader()}><ActIcon n="print"/></button>
-              {onCalendar && <button title="Dodaj do kalendarza" aria-label="Dodaj do kalendarza" onClick={() => onCalendar(msg.subject, msg.text || "")}><ActIcon n="calendar"/></button>}
-              <span className="sep" />
-              <button title={msg.unread ? "Oznacz jako przeczytaną (Shift+I)" : "Oznacz jako nieprzeczytaną (Shift+U)"} aria-label={msg.unread ? "Oznacz jako przeczytaną (Shift+I)" : "Oznacz jako nieprzeczytaną (Shift+U)"} onClick={() => void act(msg.unread ? "read" : "unread")}><ActIcon n={msg.unread ? "read" : "unread"} /></button>
-              <button title={msg.starred ? "Usuń gwiazdkę (s)" : "Dodaj gwiazdkę (s)"} aria-label={msg.starred ? "Usuń gwiazdkę (s)" : "Dodaj gwiazdkę (s)"} onClick={() => void act(msg.starred ? "unstar" : "star")}><ActIcon n="star" filled={msg.starred} /></button>
-              <PrioMenu itemKey={imapPrioKey(account, folder, msg.uid)} onError={(m) => setErr(m)} />
-              {role !== "sent" && role !== "drafts" && <MuteButton kind="i" account={account} item={msg.subject} onToast={(t) => setNote(t)} />}
-              {role === "inbox" && <button title="Archiwizuj (e)" aria-label="Archiwizuj (e)" onClick={() => void act("archive")}><ActIcon n="archive"/></button>}
-              {!["inbox", "trash", "spam"].includes(role) && <button title="Przenieś do skrzynki odbiorczej" aria-label="Przenieś do skrzynki odbiorczej" onClick={() => void act("inbox")}><ActIcon n="inbox"/></button>}
-              {!["spam", "sent", "drafts"].includes(role) && (
-                <SenderSpamButton kind="imap" account={account} email={emailOf(msg.from)} onError={(m) => setErr(m)}
-                  onDone={(n) => onSenderSpam?.(n)} />
-              )}
-              {role === "spam" ? <button title="To nie jest spam – przenieś do skrzynki" aria-label="To nie jest spam – przenieś do skrzynki" onClick={() => void act("inbox")}><ActIcon n="notspam"/></button> : <button title="Oznacz jako spam (!)" aria-label="Oznacz jako spam (!)" onClick={() => void act("spam")}><ActIcon n="spam"/></button>}
-              {role === "trash" ? <button title="Przywróć z kosza" aria-label="Przywróć z kosza" onClick={() => void act("inbox")}><ActIcon n="restore"/></button> : <button title="Usuń – przenieś do kosza (Delete)" aria-label="Usuń – przenieś do kosza (Delete)" onClick={() => void act("trash")}><ActIcon n="trash"/></button>}
+            <div className="tools actions cmdbar" role="toolbar" aria-label="Akcje na wiadomości">
+              <div className="tgroup" role="group" aria-label="Odpowiedź">
+                {role === "drafts" && onEditDraft && <button title="Edytuj wersję roboczą" aria-label="Edytuj wersję roboczą" className="primary" onClick={() => onEditDraft(msg)}><ActIcon n="edit"/></button>}
+                <button title="Odpowiedz nadawcy (r)" aria-label="Odpowiedz nadawcy (r)" className={role === "drafts" ? "" : "primary"} onClick={() => onCompose("reply", msg)}><ActIcon n="reply"/></button>
+                <button title="Odpowiedz wszystkim (a)" aria-label="Odpowiedz wszystkim (a)" onClick={() => onCompose("replyAll", msg)}><ActIcon n="replyAll"/></button>
+                <button title="Przekaż dalej (f)" aria-label="Przekaż dalej (f)" onClick={() => onCompose("forward", msg)}><ActIcon n="forward"/></button>
+              </div>
+              <div className="tgroup" role="group" aria-label="Przenieś">
+                {role === "inbox" && <button title="Archiwizuj (e)" aria-label="Archiwizuj (e)" onClick={() => void act("archive")}><ActIcon n="archive"/></button>}
+                {!["inbox", "trash", "spam"].includes(role) && <button title="Przenieś do skrzynki odbiorczej" aria-label="Przenieś do skrzynki odbiorczej" onClick={() => void act("inbox")}><ActIcon n="inbox"/></button>}
+                {role === "trash" ? <button title="Przywróć z kosza" aria-label="Przywróć z kosza" onClick={() => void act("inbox")}><ActIcon n="restore"/></button> : <button title="Usuń – przenieś do kosza (Delete)" aria-label="Usuń – przenieś do kosza (Delete)" onClick={() => void act("trash")}><ActIcon n="trash"/></button>}
+                {role === "spam" ? <button title="To nie jest spam – przenieś do skrzynki" aria-label="To nie jest spam – przenieś do skrzynki" onClick={() => void act("inbox")}><ActIcon n="notspam"/></button> : <button title="Oznacz jako spam (!)" aria-label="Oznacz jako spam (!)" onClick={() => void act("spam")}><ActIcon n="spam"/></button>}
+                {!["spam", "sent", "drafts"].includes(role) && (
+                  <SenderSpamButton kind="imap" account={account} email={emailOf(msg.from)} onError={(m) => setErr(m)}
+                    onDone={(n) => onSenderSpam?.(n)} />
+                )}
+              </div>
+              <div className="tgroup" role="group" aria-label="Oznacz">
+                <button title={msg.unread ? "Oznacz jako przeczytaną (Shift+I)" : "Oznacz jako nieprzeczytaną (Shift+U)"} aria-label={msg.unread ? "Oznacz jako przeczytaną (Shift+I)" : "Oznacz jako nieprzeczytaną (Shift+U)"} onClick={() => void act(msg.unread ? "read" : "unread")}><ActIcon n={msg.unread ? "read" : "unread"} /></button>
+                <button title={msg.starred ? "Usuń gwiazdkę (s)" : "Dodaj gwiazdkę (s)"} aria-label={msg.starred ? "Usuń gwiazdkę (s)" : "Dodaj gwiazdkę (s)"} aria-pressed={msg.starred} onClick={() => void act(msg.starred ? "unstar" : "star")}><ActIcon n="star" filled={msg.starred} /></button>
+                <PrioMenu itemKey={imapPrioKey(account, folder, msg.uid)} onError={(m) => setErr(m)} />
+                {role !== "sent" && role !== "drafts" && <MuteButton kind="i" account={account} item={msg.subject} onToast={(t) => setNote(t)} />}
+              </div>
+              <div className="tgroup" role="group" aria-label="Więcej">
+                <button title="Więcej: drukuj, kalendarz" aria-label="Więcej akcji" aria-haspopup="menu"
+                  onClick={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    const items: MenuEntry[] = [{ label: "Drukuj lub zapisz jako PDF", icon: "print", onClick: () => void printReader() }];
+                    if (onCalendar) items.push({ label: "Dodaj do kalendarza", icon: "calendar", onClick: () => onCalendar(msg.subject, msg.text || "") });
+                    more.show(Math.max(8, r.right - 240), r.bottom + 4, items);
+                  }}><ActIcon n="more"/></button>
+              </div>
             </div>
+            {more.menu}
           </header>
           <RiskBanner messages={[toView(msg)]} dismissed={!!msg.dismissed} onSafe={(safe) => void markSafe(safe)} />
           {thread && thread.length > 1 && onOpenUid && (

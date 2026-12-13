@@ -1851,66 +1851,77 @@ export default function App() {
             <>
               <header className="reader-head">
                 <h2>{detail.subject}</h2>
-                <div className="tools actions" role="toolbar" aria-label="Akcje na konwersacji">
-                  <button title="Odpowiedz nadawcy (r)" aria-label="Odpowiedz nadawcy (r)" className="primary" disabled={needsReauth} onClick={() => reply(false)}><ActIcon n="reply"/></button>
-                  <button title="Odpowiedz wszystkim (a)" aria-label="Odpowiedz wszystkim (a)" disabled={needsReauth} onClick={() => reply(true)}><ActIcon n="replyAll"/></button>
-                  <button title="Przekaż dalej (f)" aria-label="Przekaż dalej (f)" disabled={needsReauth} onClick={forward}><ActIcon n="forward"/></button>
-                  <button title="Drukuj lub zapisz jako PDF (Ctrl+P)" aria-label="Drukuj lub zapisz jako PDF" onClick={() => void printReader()}><ActIcon n="print"/></button>
-                  <button title="Dodaj do kalendarza" aria-label="Dodaj do kalendarza" onClick={() => calFromMail(detail.subject, dropMarkers(detail.messages[detail.messages.length - 1]?.body ?? ""))}><ActIcon n="calendar"/></button>
-                  <span className="sep" />
-                  {detail.inInbox && <button title="Odłóż na później" aria-label="Odłóż na później" disabled={needsReauth}
-                    onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); gm.show(r.left, r.bottom + 4, snoozePresets().map((sp) => ({ label: "Odłóż: " + sp.label, icon: "clock" as const, onClick: () => void snoozeThreads([detail.id], sp.ms) }))); }}><ActIcon n="clock"/></button>}
-                  {detail.inInbox && <button title="Archiwizuj (e)" aria-label="Archiwizuj (e)" disabled={needsReauth} onClick={() => void runAction("archive")}><ActIcon n="archive"/></button>}
-                  {!detail.inInbox && !detail.inTrash && !detail.inSpam && (
-                    <button title="Przenieś do skrzynki odbiorczej" aria-label="Przenieś do skrzynki odbiorczej" disabled={needsReauth} onClick={() => void runAction("unarchive")}><ActIcon n="inbox"/></button>
-                  )}
-                  {detail.inSpam
-                    ? <button title="To nie jest spam – przenieś do skrzynki" aria-label="To nie jest spam – przenieś do skrzynki" disabled={needsReauth} onClick={() => void runAction("notspam")}><ActIcon n="notspam"/></button>
-                    : <button title="Oznacz jako spam (!)" aria-label="Oznacz jako spam (!)" disabled={needsReauth} onClick={() => void runAction("spam")}><ActIcon n="spam"/></button>}
-                  {detail.inTrash
-                    ? <button title="Przywróć z kosza" aria-label="Przywróć z kosza" disabled={needsReauth} onClick={() => void runAction("untrash")}><ActIcon n="restore"/></button>
-                    : <button title="Usuń – przenieś do kosza (Delete)" aria-label="Usuń – przenieś do kosza (Delete)" disabled={needsReauth} onClick={() => void runAction("trash")}><ActIcon n="trash"/></button>}
-                  <button title={detail.unread ? "Oznacz jako przeczytaną (Shift+I)" : "Oznacz jako nieprzeczytaną (Shift+U)"} aria-label={detail.unread ? "Oznacz jako przeczytaną (Shift+I)" : "Oznacz jako nieprzeczytaną (Shift+U)"} disabled={needsReauth} onClick={() => void runAction(detail.unread ? "read" : "unread")}>
-                    <ActIcon n={detail.unread ? "read" : "unread"} /></button>
-                  {stats.labels.length > 0 && (
-                    <details className="label-menu">
-                      <summary title="Etykiety" aria-label="Etykiety"><ActIcon n="label" /></summary>
-                      <div className="label-pop">
-                        {stats.labels.map((l) => (
-                          <label key={l.id} className="check">
-                            <input type="checkbox" disabled={needsReauth || Boolean(detail.offline)}
-                              checked={(detail.labels ?? []).includes(l.id)}
-                              onChange={(e) => void toggleLabel(l.id, e.target.checked)} />
-                            {l.name}
-                          </label>
-                        ))}
-                      </div>
-                    </details>
-                  )}
-                  <button title={detail.starred ? "Usuń gwiazdkę (s)" : "Dodaj gwiazdkę (s)"} aria-label={detail.starred ? "Usuń gwiazdkę (s)" : "Dodaj gwiazdkę (s)"} disabled={needsReauth} aria-pressed={detail.starred} onClick={() => void runAction(detail.starred ? "unstar" : "star")}>
-                    <ActIcon n="star" filled={detail.starred} /></button>
-                  {email && <PrioMenu itemKey={gmailPrioKey(email, detail.id)} onError={showToast} />}
-                  {email && <MuteButton kind="g" account={email} item={detail.id} onToast={showToast} />}
-                  {(() => {
-                    const t = replyTarget(detail.messages);
-                    return t && !t.mine ? (
-                      <>
-                        <button title="Opcje nadawcy" aria-label="Opcje nadawcy" onClick={() => setSenderDlg({ email: t.fromEmail })}><ActIcon n="user"/></button>
-                        {email && !needsReauth && (
-                          <SenderSpamButton kind="gmail" account={email} email={t.fromEmail.toLowerCase()} onError={showToast}
-                            onDone={(n) => {
-                              setThreads((prev) => prev.filter((x) => x.id !== detail.id));
-                              setOpenId(null); setDetail(null);
-                              showToast(n > 0 ? `Przeniesiono do Spamu: ${n}. Nadawca zablokowany.` : "Nadawca zablokowany.");
-                              reloadRef.current();
-                            }} />
-                        )}
-                      </>
-                    ) : null;
-                  })()}
-                  <span className="sep" />
-                  <button title="Rozwiń wszystkie wiadomości w wątku" aria-label="Rozwiń wszystkie wiadomości w wątku" onClick={() => setCollapsed(new Set())}><ActIcon n="expand"/></button>
-                  <button title="Zwiń wszystkie wiadomości w wątku" aria-label="Zwiń wszystkie wiadomości w wątku" onClick={() => setCollapsed(new Set(detail.messages.map((m) => m.id)))}><ActIcon n="collapse"/></button>
+                <div className="tools actions cmdbar" role="toolbar" aria-label="Akcje na konwersacji">
+                  <div className="tgroup" role="group" aria-label="Odpowiedź">
+                    <button title="Odpowiedz nadawcy (r)" aria-label="Odpowiedz nadawcy (r)" className="primary" disabled={needsReauth} onClick={() => reply(false)}><ActIcon n="reply"/></button>
+                    <button title="Odpowiedz wszystkim (a)" aria-label="Odpowiedz wszystkim (a)" disabled={needsReauth} onClick={() => reply(true)}><ActIcon n="replyAll"/></button>
+                    <button title="Przekaż dalej (f)" aria-label="Przekaż dalej (f)" disabled={needsReauth} onClick={forward}><ActIcon n="forward"/></button>
+                  </div>
+                  <div className="tgroup" role="group" aria-label="Przenieś">
+                    {detail.inInbox && <button title="Archiwizuj (e)" aria-label="Archiwizuj (e)" disabled={needsReauth} onClick={() => void runAction("archive")}><ActIcon n="archive"/></button>}
+                    {!detail.inInbox && !detail.inTrash && !detail.inSpam && (
+                      <button title="Przenieś do skrzynki odbiorczej" aria-label="Przenieś do skrzynki odbiorczej" disabled={needsReauth} onClick={() => void runAction("unarchive")}><ActIcon n="inbox"/></button>
+                    )}
+                    {detail.inTrash
+                      ? <button title="Przywróć z kosza" aria-label="Przywróć z kosza" disabled={needsReauth} onClick={() => void runAction("untrash")}><ActIcon n="restore"/></button>
+                      : <button title="Usuń – przenieś do kosza (Delete)" aria-label="Usuń – przenieś do kosza (Delete)" disabled={needsReauth} onClick={() => void runAction("trash")}><ActIcon n="trash"/></button>}
+                    {detail.inSpam
+                      ? <button title="To nie jest spam – przenieś do skrzynki" aria-label="To nie jest spam – przenieś do skrzynki" disabled={needsReauth} onClick={() => void runAction("notspam")}><ActIcon n="notspam"/></button>
+                      : <button title="Oznacz jako spam (!)" aria-label="Oznacz jako spam (!)" disabled={needsReauth} onClick={() => void runAction("spam")}><ActIcon n="spam"/></button>}
+                    {(() => {
+                      const t = replyTarget(detail.messages);
+                      return t && !t.mine && email && !needsReauth ? (
+                        <SenderSpamButton kind="gmail" account={email} email={t.fromEmail.toLowerCase()} onError={showToast}
+                          onDone={(n) => {
+                            setThreads((prev) => prev.filter((x) => x.id !== detail.id));
+                            setOpenId(null); setDetail(null);
+                            showToast(n > 0 ? `Przeniesiono do Spamu: ${n}. Nadawca zablokowany.` : "Nadawca zablokowany.");
+                            reloadRef.current();
+                          }} />
+                      ) : null;
+                    })()}
+                  </div>
+                  <div className="tgroup" role="group" aria-label="Oznacz">
+                    <button title={detail.unread ? "Oznacz jako przeczytaną (Shift+I)" : "Oznacz jako nieprzeczytaną (Shift+U)"} aria-label={detail.unread ? "Oznacz jako przeczytaną (Shift+I)" : "Oznacz jako nieprzeczytaną (Shift+U)"} disabled={needsReauth} onClick={() => void runAction(detail.unread ? "read" : "unread")}>
+                      <ActIcon n={detail.unread ? "read" : "unread"} /></button>
+                    <button title={detail.starred ? "Usuń gwiazdkę (s)" : "Dodaj gwiazdkę (s)"} aria-label={detail.starred ? "Usuń gwiazdkę (s)" : "Dodaj gwiazdkę (s)"} disabled={needsReauth} aria-pressed={detail.starred} onClick={() => void runAction(detail.starred ? "unstar" : "star")}>
+                      <ActIcon n="star" filled={detail.starred} /></button>
+                    {email && <PrioMenu itemKey={gmailPrioKey(email, detail.id)} onError={showToast} />}
+                    {stats.labels.length > 0 && (
+                      <details className="label-menu">
+                        <summary title="Etykiety" aria-label="Etykiety"><ActIcon n="label" /></summary>
+                        <div className="label-pop">
+                          {stats.labels.map((l) => (
+                            <label key={l.id} className="check">
+                              <input type="checkbox" disabled={needsReauth || Boolean(detail.offline)}
+                                checked={(detail.labels ?? []).includes(l.id)}
+                                onChange={(e) => void toggleLabel(l.id, e.target.checked)} />
+                              {l.name}
+                            </label>
+                          ))}
+                        </div>
+                      </details>
+                    )}
+                    {detail.inInbox && <button title="Odłóż na później" aria-label="Odłóż na później" disabled={needsReauth}
+                      onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); gm.show(r.left, r.bottom + 4, snoozePresets().map((sp) => ({ label: "Odłóż: " + sp.label, icon: "clock" as const, onClick: () => void snoozeThreads([detail.id], sp.ms) }))); }}><ActIcon n="clock"/></button>}
+                    {email && <MuteButton kind="g" account={email} item={detail.id} onToast={showToast} />}
+                  </div>
+                  <div className="tgroup" role="group" aria-label="Więcej">
+                    <button title="Więcej: drukuj, kalendarz, nadawca, zwijanie wątku" aria-label="Więcej akcji" aria-haspopup="menu"
+                      onClick={(e) => {
+                        const r = e.currentTarget.getBoundingClientRect();
+                        const t = replyTarget(detail.messages);
+                        const items: MenuEntry[] = [
+                          { label: "Drukuj lub zapisz jako PDF", icon: "print", onClick: () => void printReader() },
+                          { label: "Dodaj do kalendarza", icon: "calendar", onClick: () => calFromMail(detail.subject, dropMarkers(detail.messages[detail.messages.length - 1]?.body ?? "")) },
+                        ];
+                        if (t && !t.mine) items.push({ label: "Opcje nadawcy…", icon: "user", onClick: () => setSenderDlg({ email: t.fromEmail }) });
+                        items.push("sep",
+                          { label: "Rozwiń wszystkie wiadomości", icon: "expand", onClick: () => setCollapsed(new Set()) },
+                          { label: "Zwiń wszystkie wiadomości", icon: "collapse", onClick: () => setCollapsed(new Set(detail.messages.map((m) => m.id))) });
+                        gm.show(Math.max(8, r.right - 240), r.bottom + 4, items);
+                      }}><ActIcon n="more"/></button>
+                  </div>
                 </div>
               </header>
               <RiskBanner messages={detail.messages} dismissed={detail.dismissed} onSafe={(s) => void setSafe(s)} />
