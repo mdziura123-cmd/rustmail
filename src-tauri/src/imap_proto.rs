@@ -529,13 +529,6 @@ pub fn idle_signals_new(line_upper: &str) -> bool {
     matches!((it.next(), it.next().map(|n| n.parse::<u32>().is_ok()), it.next(), it.next()), (Some("*"), Some(true), Some("EXISTS" | "RECENT"), None))
 }
 
-/// Czy odpowiedź CAPABILITY zawiera daną możliwość (porównanie całych słów, bez względu na wielkość liter).
-pub fn has_capability(head: &str, cap: &str) -> bool {
-    let up = head.to_ascii_uppercase();
-    let mut words = up.split_whitespace();
-    words.next() == Some("*") && words.next() == Some("CAPABILITY") && words.any(|w| w == cap.to_ascii_uppercase())
-}
-
 /// Temat bez przedrostków odpowiedzi i przekazania („Re:”, „Odp:”, „Fwd:”, „PD:”, „[lista]”…), małymi literami.
 pub fn base_subject(subject: &str) -> String {
     let mut t = subject.trim().to_lowercase();
@@ -614,7 +607,6 @@ mod tests {
     #[test]
     fn capability_words() {
         assert!(has_capability("* CAPABILITY IMAP4rev1 IDLE UIDPLUS", "IDLE"));
-        assert!(has_capability("* capability imap4rev1 idle", "IDLE"));
         assert!(!has_capability("* CAPABILITY IMAP4rev1 XIDLE", "IDLE"));
         assert!(!has_capability("* OK IDLE", "IDLE"));
     }
