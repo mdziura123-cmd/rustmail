@@ -16,6 +16,20 @@ export const SCALES = [0.9, 1, 1.1, 1.25, 1.5] as const;
 const KEY_SCALE = "rm.scale";
 const KEY_LABELS = "rm.labels";
 const KEY_DENSITY = "rm.density";
+const KEY_BUSINESS = "rm.business";
+
+/** Tryb biurowy: bez pogody na pasku, bez animacji wysyłki i dźwięku nowej poczty, bez emoji w listach.
+ *  Domyślnie włączony. */
+export function getBusiness(): boolean { return read(KEY_BUSINESS) !== "0"; }
+export function setBusiness(on: boolean) {
+  write(KEY_BUSINESS, on ? "1" : "0");
+  document.documentElement.classList.toggle("business", on);
+  window.dispatchEvent(new Event("rm-display"));
+}
+/** Tekst do listy: w trybie biurowym bez emoji. */
+export function listText(s: string): string {
+  return getBusiness() ? s.replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}\u{200D}]/gu, "").replace(/\s{2,}/g, " ").trim() : s;
+}
 
 /** Gęstość listy wiadomości: zwarta (bez fragmentu treści), normalna, przestronna (wygodna przy dotyku). */
 export const DENSITIES = [
@@ -68,6 +82,7 @@ export function applyDisplay() {
   applyReader();
   document.documentElement.classList.toggle("show-labels", getLabels());
   applyDensity(getDensity());
+  document.documentElement.classList.toggle("business", getBusiness());
   const s = getScale();
   if (s !== 1) void getCurrentWebview().setZoom(s).catch(() => undefined);
 }

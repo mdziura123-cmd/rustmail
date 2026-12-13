@@ -59,6 +59,11 @@ import "./themes.css";
 import "./styles.css";
 import "./compose.css";
 import { printReader } from "./printing";
+import { getBusiness, listText } from "./display";
+import { Avatar } from "./Avatar";
+import { ContactCard } from "./ContactCard";
+import { CommandPalette, type Cmd } from "./CommandPalette";
+import { addSaved, getSaved, removeSaved } from "./savedSearches";
 import { QuickReply, quickHtml } from "./QuickReply";
 import { getThreadView, threadOf } from "./threads";
 import { dragSource, dropTarget, RowActions, swipeRow, usePullRefresh, type DragMail, type RowAct } from "./rowExtras";
@@ -175,6 +180,7 @@ export default function App() {
   const [scheduled, setScheduled] = useState<SchedItem[]>([]);
   const [snoozed, setSnoozed] = useState<SnoozeItem[]>([]);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [spamOpen, setSpamOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [imapLoginOpen, setImapLoginOpen] = useState(false);
@@ -260,6 +266,14 @@ export default function App() {
   //  średni (760–1099 px) – foldery zwinięte do ikon, pełny panel wysuwa się na żądanie,
   //  wąski (< 760 px) – widać listę albo czytnik (z przyciskiem „Wróć”), foldery w wysuwanym panelu.
   const winW = useWinWidth();
+  // Zmiana trybu biurowego w Ustawieniach odświeża listy (emoji w tematach).
+  const [, setDisplayTick] = useState(0);
+  useEffect(() => {
+    const h = () => setDisplayTick((n) => n + 1);
+    window.addEventListener("rm-display", h);
+    window.addEventListener("rm-saved", h);
+    return () => { window.removeEventListener("rm-display", h); window.removeEventListener("rm-saved", h); };
+  }, []);
   const layout: "wide" | "medium" | "narrow" = winW < 760 ? "narrow" : winW < 1100 ? "medium" : "wide";
   const [sideCollapsed, setSideCollapsed] = useState(() => load("rm.sidecollapsed", "0") === "1");
   const [drawer, setDrawer] = useState(false);
@@ -272,6 +286,8 @@ export default function App() {
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
       if (e.key === "Escape" && drawer && !document.querySelector(".modal-back")) { e.preventDefault(); setDrawer(false); return; }
+      // Ctrl+K: paleta poleceń (z każdego miejsca, także z pola tekstowego).
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k" && !document.querySelector(".modal-back")) { e.preventDefault(); setPaletteOpen(true); return; }
       // Ctrl+P drukuje otwartą wiadomość (gdy nic innego nie jest otwarte na wierzchu).
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "p" && !document.querySelector(".modal-back")
         && document.querySelector(".reader .bubble, .reader .mail-html, .reader .msg")) { e.preventDefault(); void printReader(); return; }
@@ -385,6 +401,8 @@ export default function App() {
       const d = await api.getThread(id);
       if (my !== threadReq.current) return;
       setDetail(d);
+      // Jak w programach biurowych: widać najnowszą wiadomość, starsze są zwinięte do jednej linii.
+      if (d.messages.length > 1) setCollapsed(new Set(d.messages.slice(0, -1).map((m) => m.id)));
       if (d.unread && !needsReauth && !d.offline) {
         // jak w Outlooku: otwarcie konwersacji oznacza ją jako przeczytaną
         api.threadAction(id, "read").then(() => {
@@ -865,6 +883,17 @@ export default function App() {
     showToast(`Wylogowano konto ${a}.`);
   };
 
+  /** Wyszukiwanie z gotowym tekstem (karta kontaktu, paleta poleceń, zapisane wyszukiwania). */
+  const searchFor = (q: string) => {
+    setQuery(q); setFilters(EMPTY_FILTERS); setFiltErr(null); setOptsOpen(false);
+    if (imapAccount) { imap.search(q, "any"); return; }
+    flagFilterRef.current = "any";
+    searchRef.current = q;
+    setSearchTerm(q);
+    setOpenId(null);
+    setDetail(null);
+    void loadList(folder, null, false);
+  };
   const doSearch = () => {
     const err = filtersError(filters);
     setFiltErr(err);
@@ -915,7 +944,7 @@ export default function App() {
     }
     try {
       const r = await api.pollMail(settingsRef.current.notify, settingsRef.current.content);
-      if (r.newCount > 0) playSound(soundRef.current);
+      if (r.newCount > 0 && !getBusiness()) playSound(soundRef.current);
       setStats({ inbox: r.inboxUnread, spam: r.spamUnread, labels: r.labels });
       if (r.spamFlagged.length > 0) {
         setFlags((f) => { const n = { ...f }; for (const x of r.spamFlagged) n[x.id] = x.reason; return n; });
@@ -998,7 +1027,7 @@ export default function App() {
       try { await flushQueue(false, a.email); } catch { /* ignorujemy */ }
       try {
         const r = await api.imapPoll(a.email, settingsRef.current.notify, settingsRef.current.content);
-        if (r.newCount > 0) playSound(soundRef.current);
+        if (r.newCount > 0 && !getBusiness()) playSound(soundRef.current);
         setImapUnread((m) => (m[a.email] === r.unread ? m : { ...m, [a.email]: r.unread }));
         if (r.moved > 0) {
           showToast(r.moved === 1 ? `Filtr przeniósł 1 wiadomość z ${a.email} do Spamu.` : `Filtr przeniósł wiadomości z ${a.email} do Spamu: ${r.moved}.`);
@@ -1565,6 +1594,53 @@ export default function App() {
     },
   );
 
+  // ---------- Paleta poleceń (Ctrl+K) ----------
+  const paletteCommands = (): Cmd[] => {
+    const out: Cmd[] = [];
+    if (imapAccount) {
+      const disp = folderDisplay(imap.folders);
+      for (const f of imap.folders) out.push({ id: "f:" + f.name, group: "Foldery", icon: "folder", label: disp[f.name]?.label ?? f.name, run: () => { setImapUid(null); imap.pick(f.name); } });
+    } else if (email) {
+      for (const f of FOLDERS) out.push({ id: "f:" + f.id, group: "Foldery", icon: "folder", label: f.label, run: () => pickFolder(f.id) });
+      for (const l of stats.labels) out.push({ id: "l:" + l.id, group: "Etykiety", icon: "label", label: l.name, run: () => pickFolder(`label:${l.id}` as FolderId) });
+    }
+    for (const sv of getSaved(view)) out.push({ id: "sv:" + sv.q, group: "Zapisane wyszukiwania", icon: "search", label: sv.name, run: () => searchFor(sv.q) });
+    const from = imapAccount ? "imap:" + imapAccount : "gmail";
+    out.push(
+      { id: "a:new", group: "Akcje", icon: "edit", label: "Nowa wiadomość", hint: "c", run: () => startCompose(buildNew(sigFor(from)), from) },
+      { id: "a:refresh", group: "Akcje", icon: "inbox", label: "Sprawdź pocztę teraz", run: () => { if (imapAccount) imap.refresh(); else void loadList(folder, null, false); } },
+      { id: "a:cal", group: "Akcje", icon: "calendar", label: "Otwórz kalendarz", run: () => void api.openCalendarWindow().catch((e) => showToast(errText(e))) },
+      { id: "a:settings", group: "Akcje", icon: "gear", label: "Ustawienia", run: () => setSettingsOpen(true) },
+      { id: "a:keys", group: "Akcje", icon: "key", label: "Skróty klawiszowe", hint: "?", run: () => setHelpOpen(true) },
+      { id: "a:print", group: "Akcje", icon: "print", label: "Drukuj otwartą wiadomość", hint: "Ctrl+P", run: () => void printReader() },
+    );
+    if (email && imapAccount) out.push({ id: "v:gmail", group: "Konta", icon: "user", label: "Przełącz na: " + email, run: () => changeView("gmail") });
+    for (const a of imapAccs) if (a.email !== imapAccount) out.push({ id: "v:" + a.email, group: "Konta", icon: "user", label: "Przełącz na: " + a.email, run: () => changeView("imap:" + a.email) });
+    return out;
+  };
+  const currentSearch = imapAccount ? imap.term : searchTerm;
+  const saveSearchBtn = currentSearch ? (
+    <button className="small save-search" title="Zapisz to wyszukiwanie jako skrót w panelu folderów"
+      onClick={() => { addSaved(view, currentSearch); showToast("Zapisano wyszukiwanie w panelu folderów."); }}>Zapisz wyszukiwanie</button>
+  ) : null;
+  const savedNav = (() => {
+    const list = getSaved(view);
+    if (list.length === 0) return null;
+    return (
+      <>
+        <div className="nav-title">Zapisane wyszukiwania</div>
+        {list.map((sv) => (
+          <div key={sv.q} className="saved-row">
+            <button className={"folder" + (currentSearch === sv.q ? " active" : "")} title={sv.q} onClick={() => searchFor(sv.q)}>
+              <ActIcon n="search" /><span>{sv.name}</span>
+            </button>
+            <button className="saved-del" title="Usuń zapisane wyszukiwanie" aria-label={"Usuń zapisane wyszukiwanie: " + sv.name} onClick={() => removeSaved(view, sv.q)}>×</button>
+          </div>
+        ))}
+      </>
+    );
+  })();
+
   // Wąski układ: czytnik zastępuje listę, gdy otwarta jest wiadomość albo pisanie.
   const paneReader = !!compose || (imapAccount ? imapUid !== null : !!openId);
   const midW = layout === "medium" ? Math.min(mid.width, Math.max(260, Math.round(winW * 0.4))) : mid.width;
@@ -1655,6 +1731,7 @@ export default function App() {
             <span>Nowa wiadomość</span>
           </button>
           <nav>
+            <div className="nav-title">Foldery</div>
             {imapAccount ? <ImapSidebarNav imap={imap} drop={imapDrop} /> : FOLDERS.map((f) => (
               <button key={f.id} className={"folder" + (f.id === folder ? " active" : "")} title={f.label}
                 onClick={() => pickFolder(f.id)} aria-current={f.id === folder && !searchTerm} {...gmailDrop(f.id)}>
@@ -1686,6 +1763,7 @@ export default function App() {
                 )}
               </>
             )}
+            {savedNav}
           </nav>
           <div className="spacer" />
         </aside>
@@ -1697,11 +1775,12 @@ export default function App() {
             <ImapListPane imap={imap} role={imapRole} openUid={imapUid} selected={imapSel} onRowClick={imapRowClick}
               onSelectAll={() => setImapSel(new Set(imap.rows.map((r) => r.uid)))} onClear={() => setImapSel(new Set())}
               onBulk={(a) => void imapBulk(a)} rowMenu={imapRowMenu} menuButton={menuBtn}
-              rowActs={imapActs} rowSwipe={imapSwipe} rowDrag={imapDrag} onPullRefresh={() => void imap.refresh()} />
+              rowActs={imapActs} rowSwipe={imapSwipe} rowDrag={imapDrag} onPullRefresh={() => void imap.refresh()} saveSearch={saveSearchBtn} />
             <div className="handle" onPointerDown={mid.onPointerDown} role="separator" aria-orientation="vertical" />
             {compose ? <main className="reader" aria-label="Nowa wiadomość">{composeNode}</main> : <ImapReader backButton={backBtn(() => setImapUid(null))} thread={getThreadView() ? threadOf(imap.rows, imapUid) : undefined}
               onOpenUid={(u) => { setImapSel(new Set()); setImapUid(u); }} account={imapAccount} folder={imap.folder} role={imapRole} uid={imapUid} keys={imapSel.size === 0} pending={imapPending} onPendingDone={() => setImapPending(null)}
               onCompose={(k, m) => composeFromImap(imapAccount, k, m)}
+              onSearchFrom={(a) => searchFor(`od:"${a}"`)}
               onQuickReply={(m, text, all, send) => composeFromImap(imapAccount, all ? "replyAll" : "reply", m, { text, send })}
               onMail={(to, sub, b) => composeTo("imap:" + imapAccount, to, sub, b)}
               onSenderSpam={(n) => { setImapUid(null); void imap.refresh(); showToast(n > 0 ? `Przeniesiono do Spamu: ${n}. Nadawca zablokowany.` : "Nadawca zablokowany."); }}
@@ -1717,6 +1796,7 @@ export default function App() {
           <header className="list-head">
             {menuBtn}
             <h2>{searchTerm ? `Wyniki: „${searchTerm}”` : folderLabel}</h2>
+            {saveSearchBtn}
             {email && <FlagsFirstToggle />}
             {email && (
               <ReceiveButton busy={loadingList} onClick={() => void loadList(folder, null, false)} />
@@ -1774,6 +1854,7 @@ export default function App() {
                       className={"row" + (t.id === openId ? " active" : "") + (t.unread ? " unread" : "")}
                       aria-pressed={selected.has(t.id)} {...dragSource(() => gmailDrag(t))}
                       onClick={(e) => onRowClick(e, t)} {...gm.bind(() => gmailRowMenu(t))}>
+                      <Avatar className="row-av" name={t.participants.split(",")[0] ?? ""} email={(t.senders ?? "").split(/\s+/)[0] ?? ""} />
                       <span className="who">{t.unread && <i className="udot" role="img" aria-label="Nieprzeczytana" />}{t.participants}{t.count > 1 ? ` (${t.count})` : ""}</span>
                       <span className="when">
                         {email && <PrioFlag level={prioLevels[gmailPrioKey(email, t.id)] ?? 0} />} {t.starred && <Icon d={STAR} />} {fmtDate(t.lastDateMs)}
@@ -1791,9 +1872,9 @@ export default function App() {
                           const n = labelName(id);
                           return n ? <span key={id} className="label-chip">{n}</span> : null;
                         })}
-                        {t.subject}
+                        {listText(t.subject)}
                       </span>
-                      <span className="snip">{t.snippet}</span>
+                      <span className="snip">{listText(t.snippet)}</span>
                     </button>
                     <RowActions acts={gmailActs(t)} />
                   </li>
@@ -1931,7 +2012,11 @@ export default function App() {
                   return (
                     <article key={m.id} className={"bubble " + (m.mine ? "sent" : "received") + (m.html ? " wide" : "") + (!detail.dismissed && m.risk.level !== "none" ? " risk-" + m.risk.level : "")}>
                       <button className="bubble-head" onClick={() => toggleMsg(m.id)} aria-expanded={!folded}>
-                        <strong title={m.fromEmail}>{m.from}</strong>
+                        <ContactCard name={m.from} email={m.fromEmail} onWrite={(a) => composeTo("gmail", a, "", "")} onSearch={(a) => searchFor(`from:${a}`)} />
+                        <span className="mh-who">
+                          <span className="mh-line"><strong>{m.from}</strong>{m.fromEmail && m.fromEmail !== m.from && <span className="mh-addr">&lt;{m.fromEmail}&gt;</span>}{m.mine && <span className="mh-me">Ty</span>}</span>
+                          {!folded && (m.to || m.cc) && <span className="mh-to">{m.to && <>Do: {m.to}</>}{m.cc && <>{m.to ? " · " : ""}DW: {m.cc}</>}</span>}
+                        </span>
                         <time>{fmtFull(m.dateMs)}</time>
                       </button>
                       {folded ? (
@@ -1992,6 +2077,11 @@ export default function App() {
       {spamOpen && (
         <SpamDialog onClose={() => setSpamOpen(false)} onToast={(t) => showToast(t)}
           onChanged={() => { reloadRef.current(); void pollOnce(); }} />
+      )}
+      {paletteOpen && (
+        <CommandPalette commands={paletteCommands()} onClose={() => setPaletteOpen(false)}
+          onSearch={(q) => searchFor(q)}
+          onWrite={(a) => { const from = imapAccount ? "imap:" + imapAccount : "gmail"; composeTo(from, a, "", ""); }} />
       )}
       {helpOpen && (
         <div className="modal-back" role="dialog" aria-modal="true" aria-label="Skróty klawiszowe">

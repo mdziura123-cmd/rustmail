@@ -9,7 +9,7 @@ import { Rules } from "./Rules";
 import { LockSettings } from "./LockScreen";
 import { PgpSettings } from "./PgpSettings";
 import { clearLog, useLog } from "./eventLog";
-import { DENSITIES, getDensity, getLabels, getScale, getUndo, setDensity, setLabels, setScale, setUndo, SCALES, UNDO_DELAYS, type Density } from "./display";
+import { DENSITIES, getBusiness, setBusiness, getDensity, getLabels, getScale, getUndo, setDensity, setLabels, setScale, setUndo, SCALES, UNDO_DELAYS, type Density } from "./display";
 import { BINDINGS, customKeys, keyLabel, keyOf, keysVersion, resetKeys, setKey, subscribeKeys } from "./shortcuts";
 import { isThemeId, THEMES, type ThemeId } from "./themes";
 import { getMailDark, setMailDark } from "./readerPrefs";
@@ -72,7 +72,7 @@ const TAB_KEY = "rm.settingsTab";
 
 /** Słowa kluczowe do wyszukiwarki ustawień – to, czego ktoś mógłby szukać, a nie ma w nazwie kategorii. */
 const KEYWORDS: Record<Tab, string> = {
-  general: "czytanie ciemne tło maili rozmiar tekstu motyw kolor ciemny jasny skala rozmiar powiększenie podpisy ikony dotyk gęstość lista zwarta przestronna cofnij wysyłkę",
+  general: "tryb biurowy biznes styl czytanie ciemne tło maili rozmiar tekstu motyw kolor ciemny jasny skala rozmiar powiększenie podpisy ikony dotyk gęstość lista zwarta przestronna cofnij wysyłkę",
   notify: "powiadomienia dźwięk zasobnik tło tray minimalizuj zamknij sprawdzanie poczty",
   accounts: "konto gmail wp imap dodaj wyloguj",
   mail: "podpis listy nadawców offline import mbox eml reguły szablony",
@@ -282,6 +282,7 @@ export function SettingsDialog(p: Props) {
   const [labels, setLabelsState] = useState(getLabels);
   const [density, setDensityState] = useState<Density>(getDensity);
   const [mailDark, setMailDarkState] = useState(getMailDark);
+  const [business, setBusinessState] = useState(getBusiness);
   const [q, setQ] = useState("");
   const qn = norm(q.trim());
   const shown = qn ? TABS.filter((t) => norm(t.label + " " + KEYWORDS[t.id]).includes(qn)) : TABS;
@@ -374,6 +375,11 @@ export function SettingsDialog(p: Props) {
             <h3 className="set-title">{current.label}</h3>
             {tab === "general" && (
               <>
+                <Card title="Styl">
+                  <Check checked={business} onChange={(on) => { setBusinessState(on); setBusiness(on); }}>
+                    Tryb biurowy <span className="hint">(bez pogody na pasku, animacji wysyłki, dźwięku nowej poczty i emoji na liście)</span>
+                  </Check>
+                </Card>
                 <Card title="Motyw i rozmiar">
                   <Row id="theme-pick" label="Motyw">
                     <select id="theme-pick" value={p.theme} onChange={(e) => p.onTheme(isThemeId(e.target.value) ? e.target.value : "auto")}>
@@ -414,6 +420,7 @@ export function SettingsDialog(p: Props) {
                 <Card title="Powiadomienia">
                   <Check checked={p.notify} onChange={p.onNotify}>Powiadomienia pulpitowe o nowych wiadomościach</Check>
                   <Check checked={p.content} disabled={!p.notify} onChange={p.onContent}>Pokazuj w powiadomieniu nadawcę i temat</Check>
+                  {business && <p className="hint">Tryb biurowy jest włączony – dźwięk nowej poczty nie gra (Ustawienia → Wygląd).</p>}
                   <Row id="sound-pick" label="Dźwięk nowej wiadomości">
                     <select id="sound-pick" value={p.sound} onChange={(e) => { const s = e.target.value as SoundId; p.onSound(s); playSound(s); }}>
                       {SOUNDS.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}

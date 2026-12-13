@@ -927,6 +927,23 @@ async fn fetch_raw(conn: &mut Conn, folder: &str, uid: u32) -> Result<Vec<u8>, S
 }
 
 /// Początek treści wiadomości do lokalnej oceny spamu: pierwsze ~30 KB, bez zmiany flag (PEEK).
+/// Podgląd PDF z załącznika wiadomości IMAP.
+#[tauri::command]
+pub async fn imap_preview_pdf(app: tauri::AppHandle, account: String, folder: String, uid: u32, index: u32) -> Result<crate::pdfview::PdfPreview, String> {
+    if uid == 0 {
+        return Err("Niepoprawny numer wiadomości.".to_string());
+    }
+    let creds = load(&account)?;
+    let mut conn = open(&creds).await?;
+    let res = fetch_raw(&mut conn, &folder, uid).await;
+    conn.bye().await;
+    let raw = res?;
+    let mail = mailparse::parse_mail(&raw).map_err(|e| format!("Nie udało się odczytać wiadomości: {e}"))?;
+    let mut counter = 0usize;
+    let bytes = find_att(&mail, &mut counter, index as usize).ok_or("Nie znaleziono załącznika w tej wiadomości.")?;
+    crate::pdfview::preview(&app, &bytes).await
+}
+
 /// Zaproszenie z kalendarza (.ics) z wiadomości IMAP jako tekst.
 #[tauri::command]
 pub async fn imap_ics(account: String, folder: String, uid: u32, index: u32) -> Result<String, String> {

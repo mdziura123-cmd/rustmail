@@ -22,6 +22,8 @@ export interface ThreadSummary {
   id: string;
   subject: string;
   participants: string;
+  /** Adresy nadawców wątku (oddzielone spacjami). */
+  senders?: string;
   snippet: string;
   lastDateMs: number;
   unread: boolean;

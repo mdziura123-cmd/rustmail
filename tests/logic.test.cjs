@@ -195,3 +195,40 @@ test("skróty: walidacja i zarezerwowane klawisze", () => {
   keys.resetKeys();
   assert.equal(keys.keyOf("next"), "j");
 });
+
+// ---------- Wygląd biurowy: inicjały, firma, stopka, wyszukiwanie w palecie ----------
+
+const people = lib("people");
+const sig = lib("sigBuilder");
+const saved = lib("savedSearches");
+
+test("inicjały i stały kolor nadawcy", () => {
+  assert.equal(people.initials("Anna Nowak"), "AN");
+  assert.equal(people.initials("\"Kowalski, Jan\" <jan@wp.pl>"), "KJ");
+  assert.equal(people.initials("biuro@firma.pl"), "B");
+  assert.equal(people.initials("łukasz"), "Ł");
+  assert.equal(people.initials(""), "?");
+  assert.equal(people.colorFor("Anna@Firma.pl"), people.colorFor("anna@firma.pl"));
+});
+
+test("firma z domeny tylko dla skrzynek firmowych", () => {
+  assert.equal(people.companyOf("anna@firma-abc.pl"), "firma-abc.pl");
+  assert.equal(people.companyOf("jan@wp.pl"), "");
+  assert.equal(people.companyOf("x@gmail.com"), "");
+});
+
+test("kreator stopki: pola, telefony, puste pola pominięte", () => {
+  assert.equal(sig.formatPhone("+48600100200"), "+48 600 100 200");
+  assert.equal(sig.formatPhone("221234567"), "22 123 45 67");
+  assert.equal(sig.formatPhone("+44 20 7946 0958"), "+44 20 7946 0958");
+  const s = sig.buildSignature({ ...sig.EMPTY_SIG, name: " Jan  Kowalski ", title: "Kierownik", company: "Firma Sp. z o.o.", mobile: "600100200", web: "https://www.firma.pl/" });
+  assert.equal(s, "Jan Kowalski\nKierownik | Firma Sp. z o.o.\nkom. 600 100 200\nwww.firma.pl");
+  assert.equal(sig.buildSignature(sig.EMPTY_SIG), "");
+});
+
+test("paleta: dopasowanie słów bez polskich znaków", () => {
+  assert.ok(saved.fuzzyMatch("Kopia zapasowa", "kopia"));
+  assert.ok(saved.fuzzyMatch("Wysłane Foldery", "wysl fold"));
+  assert.ok(saved.fuzzyMatch("Łódź", "lodz"));
+  assert.ok(!saved.fuzzyMatch("Kosz", "spam"));
+});

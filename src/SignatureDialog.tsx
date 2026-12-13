@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, errText } from "./api";
 import { ModalHead } from "./ModalHead";
+import { buildSignature, EMPTY_SIG, type SigFields } from "./sigBuilder";
 
 interface Props {
   /** Podpis domyślny (dla kont bez własnego). */
@@ -19,6 +20,11 @@ export function SignatureDialog({ initial, accounts, values, onClose, onSaved }:
   const [useDefault, setUseDefault] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [wizard, setWizard] = useState(false);
+  const [f, setF] = useState<SigFields>(EMPTY_SIG);
+  const field = (k: keyof SigFields, label: string, ph: string) => (
+    <label className="sig-field">{label}<input type="text" value={f[k]} placeholder={ph} maxLength={120} onChange={(e) => setF({ ...f, [k]: e.target.value })} /></label>
+  );
 
   const pick = (id: string) => {
     setSel(id);
@@ -67,6 +73,29 @@ export function SignatureDialog({ initial, accounts, values, onClose, onSaved }:
             <input type="checkbox" checked={useDefault} disabled={busy} onChange={(e) => setUseDefault(e.target.checked)} />
             Użyj podpisu domyślnego
           </label>
+        )}
+        {!useDefault && (
+          <div className="sig-wizard">
+            <button type="button" className="linklike plain" aria-expanded={wizard} onClick={() => setWizard((w) => !w)}>
+              {wizard ? "Ukryj kreator stopki firmowej" : "Kreator stopki firmowej…"}
+            </button>
+            {wizard && (
+              <>
+                <div className="sig-grid">
+                  {field("name", "Imię i nazwisko", "Jan Kowalski")}
+                  {field("title", "Stanowisko", "Kierownik sprzedaży")}
+                  {field("company", "Firma", "Firma Sp. z o.o.")}
+                  {field("phone", "Telefon", "22 123 45 67")}
+                  {field("mobile", "Komórka", "600 100 200")}
+                  {field("email", "E-mail", "jan@firma.pl")}
+                  {field("web", "Strona", "www.firma.pl")}
+                  {field("address", "Adres", "ul. Prosta 1, 00-001 Warszawa")}
+                </div>
+                <pre className="sig-preview" aria-label="Podgląd stopki">{buildSignature(f) || "Wypełnij pola, aby zobaczyć podgląd."}</pre>
+                <div className="modal-actions"><button type="button" disabled={!buildSignature(f)} onClick={() => { setText(buildSignature(f)); setWizard(false); }}>Wstaw do podpisu</button></div>
+              </>
+            )}
+          </div>
         )}
         <textarea value={text} maxLength={2000} rows={6} disabled={useDefault} onChange={(e) => setText(e.target.value)} aria-label="Treść podpisu" />
         {error && <p className="error" role="alert">{error}</p>}

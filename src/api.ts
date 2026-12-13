@@ -153,6 +153,8 @@ export const api = {
   icsGmail: (messageId: string, attachmentId: string) => invoke<string>("ics_gmail", { messageId, attachmentId }),
   imapIcs: (account: string, folder: string, uid: number, index: number) => invoke<string>("imap_ics", { account, folder, uid, index }),
   calExport: (text: string) => invoke<string>("cal_export", { text }),
+  previewPdf: (messageId: string, attachmentId: string) => invoke<PdfPreview>("preview_pdf", { messageId, attachmentId }),
+  imapPreviewPdf: (account: string, folder: string, uid: number, index: number) => invoke<PdfPreview>("imap_preview_pdf", { account, folder, uid, index }),
   autoreplyGet: () => invoke<import("./AutoReplySettings").AutoReplyCfg>("autoreply_get"),
   autoreplySet: (cfg: import("./AutoReplySettings").AutoReplyCfg) => invoke<void>("autoreply_set", { cfg }),
   calTakePrefill: () => invoke<string | null>("cal_take_prefill"),
@@ -271,6 +273,9 @@ export const api = {
     invoke<PgpOpened>("pgp_open_imap", { account, folder, uid, passphrase }),
   pgpSaveAttachment: (name: string, dataBase64: string) => invoke<SavedFile>("pgp_save_attachment", { name, dataBase64 }),
 };
+
+/** Podgląd PDF: strony jako obrazki PNG (data URL). */
+export interface PdfPreview { pages: string[]; more: boolean }
 
 export function errText(e: unknown): string {
   if (typeof e === "string") return e;

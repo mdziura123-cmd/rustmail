@@ -44,6 +44,8 @@ const PATHS = {
   key: "M15 3a6 6 0 1 0 0 12 6 6 0 0 0 0-12M10.5 13.5 3 21M6 18l2 2M15 7.5h.01",
   print: "M6 9V3h12v6M6 18H4v-7h16v7h-2M7 14h10v7H7z",
   more: "M5 12h.01M12 12h.01M19 12h.01",
+  folder: "M3 6h6l2 2h10v11H3z",
+  gear: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6M19 12h2M3 12h2M12 3v2M12 19v2M17 7l1.4-1.4M5.6 18.4 7 17M17 17l1.4 1.4M5.6 5.6 7 7",
 } as const;
 
 export type ActIconName = keyof typeof PATHS;
@@ -55,7 +57,7 @@ const LABELS: Partial<Record<ActIconName, string>> = {
   star: "Gwiazdka", label: "Etykieta", edit: "Edytuj", expand: "Rozwiń", collapse: "Zwiń", selectAll: "Zaznacz",
   clear: "Zamknij", save: "Zapisz", send: "Wyślij", attach: "Załącznik", flag: "Flaga", filter: "Filtr", copy: "Kopiuj",
   paste: "Wklej", clock: "Zaplanuj", plus: "Dodaj", calendar: "Data", search: "Szukaj", dict: "Słownik", user: "Konto",
-  bell: "Wycisz", mute: "Wyciszone", ban: "Zablokuj", lock: "Szyfruj", seal: "Podpisz", key: "Klucz", print: "Drukuj", more: "Więcej",
+  bell: "Wycisz", mute: "Wyciszone", ban: "Zablokuj", lock: "Szyfruj", seal: "Podpisz", key: "Klucz", print: "Drukuj", more: "Więcej", folder: "Folder", gear: "Ustawienia",
 };
 
 export function ActIcon({ n, filled }: { n: ActIconName; filled?: boolean }) {

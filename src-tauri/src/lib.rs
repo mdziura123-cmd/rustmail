@@ -1,4 +1,5 @@
 mod accounts;
+mod pdfview;
 mod autoreply;
 mod printing;
 mod auth;
@@ -259,6 +260,8 @@ pub fn run() {
             autoreply::autoreply_set,
             commands::ics_gmail,
             commands::cal_export,
+            commands::preview_pdf,
+            imap_io::imap_preview_pdf,
             imap_io::imap_ics,
             calwin::cal_take_prefill,
             calwin::close_calendar_window,

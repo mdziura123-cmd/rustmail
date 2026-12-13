@@ -718,6 +718,17 @@ pub async fn download_attachment(
     save_scanned(&app, &name, &bytes).await
 }
 
+/// Wynik skanu dla innych modułów (np. podglądu PDF).
+pub(crate) async fn scan_status(app: &AppHandle, bytes: &[u8]) -> Result<scan::ScanStatus, String> {
+    scan_bytes(app, bytes).await
+}
+
+#[tauri::command]
+pub async fn preview_pdf(app: AppHandle, state: State<'_, AppState>, message_id: String, attachment_id: String) -> Result<crate::pdfview::PdfPreview, String> {
+    let bytes = gmail::download_attachment(&state, &message_id, &attachment_id).await?;
+    crate::pdfview::preview(&app, &bytes).await
+}
+
 /// Skanuje bajty ClamAV przez krótko żyjący plik tymczasowy (usuwany zaraz po skanie).
 async fn scan_bytes(app: &AppHandle, bytes: &[u8]) -> Result<scan::ScanStatus, String> {
     let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?;

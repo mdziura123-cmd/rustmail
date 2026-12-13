@@ -25,6 +25,9 @@ import { printReader } from "./printing";
 import { dragSource, RowActions, usePullRefresh, type DragMail, type dropTarget, type RowAct, type swipeRow } from "./rowExtras";
 import { QuickReply } from "./QuickReply";
 import { getThreadView, groupRows, setThreadView } from "./threads";
+import { Avatar } from "./Avatar";
+import { ContactCard } from "./ContactCard";
+import { listText } from "./display";
 
 const FOLDER_ICON = Object.fromEntries(FOLDERS.map((f) => [f.id, f])) as Record<string, (typeof FOLDERS)[number]>;
 const OTHER_ICON = "M3 7h7l2 2h9v10H3z";
@@ -209,7 +212,7 @@ export function ImapSidebarNav({ imap, drop }: { imap: ImapView; drop?: (folder:
   );
 }
 
-export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSelectAll, onClear, onBulk, rowMenu, menuButton, rowActs, rowSwipe, rowDrag, onPullRefresh }: {
+export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSelectAll, onClear, onBulk, rowMenu, menuButton, rowActs, rowSwipe, rowDrag, onPullRefresh, saveSearch }: {
   imap: ImapView; role: string; openUid: number | null; selected: Set<number>;
   onRowClick: (e: React.MouseEvent, r: ImapRow) => void; onSelectAll: () => void; onClear: () => void; onBulk: (action: string) => void;
   /** Pozycje menu prawego przycisku dla wiadomości. */
@@ -221,6 +224,8 @@ export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSele
   rowSwipe?: (r: ImapRow) => ReturnType<typeof swipeRow>;
   rowDrag?: (r: ImapRow) => DragMail;
   onPullRefresh?: () => void;
+  /** Przycisk „Zapisz wyszukiwanie” (gdy trwa wyszukiwanie). */
+  saveSearch?: React.ReactNode;
 }) {
   const cm = useContextMenu();
   const label = imap.unreadView ? "Nieprzeczytane" : imap.term ? `Wyniki: „${imap.term}”` : (folderDisplay(imap.folders)[imap.folder]?.label ?? "");
@@ -237,6 +242,7 @@ export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSele
       <header className="list-head">
         {menuButton}
         <h2>{label}{imap.account ? ` · ${imap.account}` : ""}</h2>
+        {imap.term && saveSearch}
         <FlagsFirstToggle />
         <button className={"small thr-mode" + (threaded ? " on" : "")} aria-pressed={threaded}
           title={threaded ? "Pokaż każdą wiadomość osobno" : "Grupuj wiadomości w rozmowy"}
@@ -274,9 +280,10 @@ export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSele
                 <button className={"row" + (r.uid === openUid ? " active" : "") + (unread ? " unread" : "")}
                   aria-pressed={selected.has(r.uid)} {...(rowDrag ? dragSource(() => rowDrag(r)) : {})}
                   onClick={(e) => onRowClick(e, r)} {...cm.bind(() => rowMenu(r))}>
+                  <Avatar className="row-av" name={r.from.replace(/\s*<[^>]*>\s*$/, "").replace(/^"|"$/g, "") || r.from} email={emailOf(r.from)} size={head ? 32 : 24} />
                   <span className="who">{unread && <i className="udot" role="img" aria-label="Nieprzeczytana" />}{r.from}</span>
                   <span className="when"><PrioFlag level={levels[imapPrioKey(imap.account ?? "", imap.folder, r.uid)] ?? 0} />{r.starred ? "★ " : ""}{fmtDate(r.dateMs)}</span>
-                  <span className="subj">{r.subject || "(bez tematu)"}</span>
+                  <span className="subj">{listText(r.subject) || "(bez tematu)"}</span>
                 </button>
                 {head && extra > 0 && (
                   <button className="thr-count" aria-expanded={expanded} onClick={() => toggleGroup(g.key)}
@@ -297,6 +304,8 @@ export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSele
 }
 
 interface ReaderProps {
+  /** Szukaj wszystkich wiadomości od adresu (karta kontaktu). */
+  onSearchFrom?: (email: string) => void;
   /** Pozostałe wiadomości tej rozmowy w folderze (od najnowszej) i otwieranie jednej z nich. */
   thread?: ImapRow[];
   onOpenUid?: (uid: number) => void;
@@ -329,7 +338,7 @@ interface ReaderProps {
   onSenderSpam?: (moved: number) => void;
 }
 
-export function ImapReader({ account, folder, role, uid, onChanged, onCompose, onCalendar, onMoved, onEditDraft, pending, onPendingDone, onMail, onSenderSpam, keys = true, backButton, onQuickReply, thread, onOpenUid }: ReaderProps) {
+export function ImapReader({ account, folder, role, uid, onChanged, onCompose, onCalendar, onMoved, onEditDraft, pending, onPendingDone, onMail, onSenderSpam, keys = true, backButton, onQuickReply, thread, onOpenUid, onSearchFrom }: ReaderProps) {
   const [msg, setMsg] = useState<ImapMsg | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -482,7 +491,12 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
           <div className="thread">
             <article className={"bubble received wide" + (!msg.dismissed && msg.risk && msg.risk.level !== "none" ? " risk-" + msg.risk.level : "")}>
               <div className="bubble-head">
-                <strong>{msg.from}</strong>
+                <ContactCard name={msg.from.replace(/\s*<[^>]*>\s*$/, "").replace(/^"|"$/g, "") || msg.from} email={emailOf(msg.from)}
+                  onWrite={onMail ? (a) => onMail(a, "", "") : undefined} onSearch={onSearchFrom} />
+                <span className="mh-who">
+                  <span className="mh-line"><strong>{msg.from.replace(/\s*<[^>]*>\s*$/, "").replace(/^"|"$/g, "") || msg.from}</strong>{emailOf(msg.from) && <span className="mh-addr">&lt;{emailOf(msg.from)}&gt;</span>}</span>
+                  {(msg.to || msg.cc) && <span className="mh-to">{msg.to && <>Do: {msg.to}</>}{msg.cc && <>{msg.to ? " · " : ""}DW: {msg.cc}</>}</span>}
+                </span>
                 <time>{fmtFull(msg.dateMs)}</time>
               </div>
               <p className="hint">Do: {msg.to}{msg.cc ? ` · Kopia: ${msg.cc}` : ""}</p>
@@ -500,6 +514,7 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
                   dl={(a) => api.imapDownload(account, folder, msg.uid, Number(a.id), a.name)}
                   pv={(a) => api.imapPreview(account, folder, msg.uid, Number(a.id))}
                   ics={(a) => api.imapIcs(account, folder, msg.uid, Number(a.id))}
+                  pdf={(a) => api.imapPreviewPdf(account, folder, msg.uid, Number(a.id))}
                 />
               </PgpMessage>
             </article>

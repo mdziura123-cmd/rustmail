@@ -12,6 +12,7 @@ import { useContextMenu } from "./ContextMenu";
 import { loadTemplates } from "./templates";
 import { imgToChars } from "./emoji";
 import { fmtSize } from "./util";
+import { getBusiness } from "./display";
 import { badPass, getAttachKeyDefault, getSignDefault, needsPass, pgpMsg } from "./pgp";
 import type { PgpRecipients } from "./types";
 
@@ -186,7 +187,7 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
   // Krótka animacja „wysłano” przed zamknięciem okna (pomijana przy ograniczeniu ruchu w systemie).
   const [sentAnim, setSentAnim] = useState(false);
   const celebrate = async () => {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || getBusiness()) return;
     setSentAnim(true);
     await new Promise((r) => window.setTimeout(r, 1150));
   };

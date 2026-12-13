@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { api, errText } from "./api";
+import { api, errText, type PdfPreview } from "./api";
+import { ModalHead } from "./ModalHead";
 import { riskyFile } from "./linkCheck";
 import type { Attachment, MessageView, SavedFile } from "./types";
 import { fmtSize } from "./util";
@@ -31,6 +32,36 @@ function ScanResult({ r }: { r: SavedFile }) {
 type Downloader = (a: Attachment) => Promise<SavedFile>;
 type Previewer = (a: Attachment) => Promise<{ dataUrl: string }>;
 type IcsReader = (a: Attachment) => Promise<string>;
+type PdfReader = (a: Attachment) => Promise<PdfPreview>;
+
+const isPdf = (a: Attachment) => /\.pdf$/i.test(a.name) || /^application\/pdf\b/i.test(a.mime);
+
+/** Okno podglądu PDF: strony jedna pod drugą, powiększanie, zamykanie Esc. */
+function PdfViewer({ name, pv, onClose }: { name: string; pv: PdfPreview; onClose: () => void }) {
+  const [zoom, setZoom] = useState(1);
+  return (
+    <div className="modal-back pdf-back" role="dialog" aria-modal="true" aria-label={"Podgląd: " + name}
+      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="modal pdf-modal">
+        <header className="pdf-head">
+          <ModalHead title={name} onClose={onClose} esc />
+          <div className="pdf-tools">
+            <span className="hint">Strony: {pv.pages.length}{pv.more ? "+ (pokazano pierwsze)" : ""}</span>
+            <button className="small" disabled={zoom <= 0.6} onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.2).toFixed(1)))} aria-label="Pomniejsz">−</button>
+            <span className="font-pct">{Math.round(zoom * 100)}%</span>
+            <button className="small" disabled={zoom >= 2} onClick={() => setZoom((z) => Math.min(2, +(z + 0.2).toFixed(1)))} aria-label="Powiększ">+</button>
+          </div>
+        </header>
+        <div className="pdf-pages">
+          {pv.pages.map((src, i) => (
+            <img key={i} src={src} alt={`Strona ${i + 1}`} style={{ width: `${zoom * 100}%` }} />
+          ))}
+          {pv.more && <p className="hint">Podgląd pokazuje pierwsze strony. Całość zobaczysz po pobraniu pliku.</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 /** Zaproszenie z pliku .ics: pokazuje datę i godzinę, „Dodaj do kalendarza” zapisuje je w lokalnym kalendarzu. */
 function IcsInvite({ m, a, read }: { m: MessageView; a: Attachment; read?: IcsReader }) {
@@ -89,7 +120,7 @@ function fmtRange(e: IcsEvent): string {
 
 const isImage = (name: string) => /\.(png|jpe?g|gif)$/i.test(name);
 
-function Row({ m, a, strict, dl, pv, ics }: { m: MessageView; a: Attachment; strict: boolean; dl?: Downloader; pv?: Previewer; ics?: IcsReader }) {
+function Row({ m, a, strict, dl, pv, ics, pdf }: { m: MessageView; a: Attachment; strict: boolean; dl?: Downloader; pv?: Previewer; ics?: IcsReader; pdf?: PdfReader }) {
   const risky = riskyFile(a.name);
   const needsConfirm = risky || strict;
   const [confirm, setConfirm] = useState(false);
@@ -97,6 +128,13 @@ function Row({ m, a, strict, dl, pv, ics }: { m: MessageView; a: Attachment; str
   const [result, setResult] = useState<SavedFile | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [img, setImg] = useState<string | null>(null);
+  const [pdfView, setPdfView] = useState<PdfPreview | null>(null);
+  const openPdf = async () => {
+    if (!a.id) return;
+    setBusy(true);
+    setError(null);
+    try { setPdfView(await (pdf ? pdf(a) : api.previewPdf(m.id, a.id))); } catch (e) { setError(errText(e)); } finally { setBusy(false); }
+  };
 
   const preview = async () => {
     if (!a.id) return;
@@ -149,6 +187,10 @@ function Row({ m, a, strict, dl, pv, ics }: { m: MessageView; a: Attachment; str
       {a.id && !risky && !strict && isImage(a.name) && (
         <button className="small" disabled={busy} onClick={() => void preview()}>{img ? "Ukryj podgląd" : "Podgląd"}</button>
       )}
+      {a.id && !risky && !strict && isPdf(a) && (
+        <button className="small" disabled={busy} onClick={() => void openPdf()}>{busy ? "Przygotowanie podglądu…" : "Podgląd PDF"}</button>
+      )}
+      {pdfView && <PdfViewer name={a.name} pv={pdfView} onClose={() => setPdfView(null)} />}
       {a.id && !strict && isIcsAttachment(a.name, a.mime) && <IcsInvite m={m} a={a} read={ics} />}
       {img && <img className="att-preview" src={img} alt={a.name} />}
       {result && <ScanResult r={result} />}
@@ -157,11 +199,11 @@ function Row({ m, a, strict, dl, pv, ics }: { m: MessageView; a: Attachment; str
   );
 }
 
-export function Attachments({ m, strict, dl, pv, ics }: { m: MessageView; strict: boolean; dl?: Downloader; pv?: Previewer; ics?: IcsReader }) {
+export function Attachments({ m, strict, dl, pv, ics, pdf }: { m: MessageView; strict: boolean; dl?: Downloader; pv?: Previewer; ics?: IcsReader; pdf?: PdfReader }) {
   if (m.attachments.length === 0) return null;
   return (
     <div className="attachments" aria-label="Załączniki">
-      {m.attachments.map((a, i) => <Row key={a.name + i} m={m} a={a} strict={strict} dl={dl} pv={pv} ics={ics} />)}
+      {m.attachments.map((a, i) => <Row key={a.name + i} m={m} a={a} strict={strict} dl={dl} pv={pv} ics={ics} pdf={pdf} />)}
     </div>
   );
 }
