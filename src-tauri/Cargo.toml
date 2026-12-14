@@ -17,7 +17,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tokio = { version = "1", features = ["net", "io-util", "time", "rt", "macros", "sync"] }
-keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 sha2 = "0.10"
 ring = "0.17"
 base64 = "0.22"
@@ -26,8 +25,12 @@ encoding_rs = "0.8"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 webpki-roots = "0.26"
 mailparse = "0.15"
-dbus = "0.9"
 rusqlite = { version = "0.32", features = ["bundled-sqlcipher-vendored-openssl"] }
+
+# Tylko Linux (pęk kluczy systemu i D-Bus). Na Androidzie sekrety leżą w prywatnym katalogu aplikacji.
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+dbus = "0.9"
 
 [profile.release]
 opt-level = "s"

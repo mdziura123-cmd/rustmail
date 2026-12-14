@@ -161,15 +161,7 @@ fn open_browser(url: &str) -> Result<(), String> {
     if !url.starts_with("https://accounts.google.com/") {
         return Err("Niedozwolony adres logowania".to_string());
     }
-    let mut cmd = std::process::Command::new("xdg-open");
-    cmd.arg(url);
-    // Zmienne środowiska AppImage mogłyby zepsuć uruchamianie przeglądarki systemowej.
-    for k in ["LD_LIBRARY_PATH", "LD_PRELOAD", "APPDIR", "GDK_PIXBUF_MODULE_FILE"] {
-        cmd.env_remove(k);
-    }
-    cmd.spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Nie można otworzyć przeglądarki (xdg-open): {e}"))
+    crate::remote::launch_browser(url)
 }
 
 async fn token_request(http: &reqwest::Client, form: &[(&str, &str)]) -> Result<TokenResponse, String> {

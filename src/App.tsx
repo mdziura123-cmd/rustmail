@@ -52,6 +52,9 @@ import { fmtDate, fmtFull } from "./util";
 import { logEvent } from "./eventLog";
 import { listen } from "@tauri-apps/api/event";
 import { dropMarkers } from "./emoji";
+import { IS_ANDROID } from "./platform";
+import { CalendarDialog, type CalPrefill } from "./Calendar";
+import { parseCalPrefill } from "./CalendarWindow";
 import type { Account, AppInfo, AuthStatus, ImapAccount, ImapActOut, ImapMsg, ImapRow, LabelInfo, OutboxItem, SchedItem, SnoozeItem, ThreadAction, ThreadDetail, ThreadSummary } from "./types";
 import { isThemeId, resolveTheme, type ThemeId } from "./themes";
 import Titlebar from "./Titlebar";
@@ -172,10 +175,19 @@ export default function App() {
   const [outboxOpen, setOutboxOpen] = useState(false);
   const [wxOpen, setWxOpen] = useState(false);
   const wx = useWeather();
+  /** Android ma jedno okno: kalendarz otwiera się na całym ekranie w aplikacji, a nie w osobnym oknie. */
+  const [phoneCal, setPhoneCal] = useState<{ prefill: CalPrefill | null; gen: number } | null>(null);
+  const openCal = (prefill?: string) => {
+    if (IS_ANDROID) {
+      setPhoneCal((c) => ({ prefill: parseCalPrefill(prefill ?? null), gen: (c?.gen ?? 0) + 1 }));
+      return;
+    }
+    void api.openCalendarWindow(prefill).catch((e) => showToast(errText(e)));
+  };
   const calFromMail = (subject: string, text: string) => {
     const f = findDate(subject + "\n" + text);
     const prefill = JSON.stringify({ title: subject.slice(0, 120), notes: f.found ? "" : "Nie znaleziono terminu w wiadomości – ustaw datę.", date: f.date, time: f.time });
-    void api.openCalendarWindow(prefill).catch((e) => showToast(errText(e)));
+    openCal(prefill);
   };
   const [scheduled, setScheduled] = useState<SchedItem[]>([]);
   const [snoozed, setSnoozed] = useState<SnoozeItem[]>([]);
@@ -1609,7 +1621,7 @@ export default function App() {
     out.push(
       { id: "a:new", group: "Akcje", icon: "edit", label: "Nowa wiadomość", hint: "c", run: () => startCompose(buildNew(sigFor(from)), from) },
       { id: "a:refresh", group: "Akcje", icon: "inbox", label: "Sprawdź pocztę teraz", run: () => { if (imapAccount) imap.refresh(); else void loadList(folder, null, false); } },
-      { id: "a:cal", group: "Akcje", icon: "calendar", label: "Otwórz kalendarz", run: () => void api.openCalendarWindow().catch((e) => showToast(errText(e))) },
+      { id: "a:cal", group: "Akcje", icon: "calendar", label: "Otwórz kalendarz", run: () => openCal() },
       { id: "a:settings", group: "Akcje", icon: "gear", label: "Ustawienia", run: () => setSettingsOpen(true) },
       { id: "a:keys", group: "Akcje", icon: "key", label: "Skróty klawiszowe", hint: "?", run: () => setHelpOpen(true) },
       { id: "a:print", group: "Akcje", icon: "print", label: "Drukuj otwartą wiadomość", hint: "Ctrl+P", run: () => void printReader() },
@@ -1682,7 +1694,7 @@ export default function App() {
             <span>Poczta</span>
           </button>
           <button className="rail-btn" title="Kalendarz (osobne okno)" aria-label="Kalendarz"
-            onClick={() => void api.openCalendarWindow().catch((e) => showToast(errText(e)))}>
+            onClick={() => openCal()}>
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2" /><path d="M16 2v4M8 2v4M3 10h18" /></svg>
             <span>Kalendarz</span>
           </button>
@@ -2138,6 +2150,7 @@ export default function App() {
             showToast("Podpis zapisany.");
           }} />
       )}
+      {phoneCal && <CalendarDialog key={phoneCal.gen} prefill={phoneCal.prefill} onClose={() => setPhoneCal(null)} />}
       <UpdateDialog u={updater} />
       {locked && <LockScreen />}
     </div>

@@ -15,7 +15,15 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const REPO: &str = "mdziura123-cmd/rustmail";
+#[cfg(not(target_os = "android"))]
 const ASSET: &str = "RustMail-x86_64.AppImage";
+/// Telefon: podpisany plik APK z tego samego wydania (budowany przez CI obok AppImage).
+#[cfg(target_os = "android")]
+const ASSET: &str = "RustMail-android.apk";
+#[cfg(not(target_os = "android"))]
+const SIG_PREFIX: &str = "rustmail-appimage-sha256:";
+#[cfg(target_os = "android")]
+const SIG_PREFIX: &str = "rustmail-apk-sha256:";
 const MAX_SIZE: u64 = 600 * 1024 * 1024;
 
 /// Klucz publiczny Ed25519 wydawcy. Odpowiadający mu klucz prywatny istnieje wyłącznie
@@ -82,9 +90,10 @@ pub fn parse_sha(text: &str) -> Option<String> {
     }
 }
 
-/// Treść, którą podpisuje CI: prefiks domenowy + SHA-256 pliku AppImage (małe litery hex).
+/// Treść, którą podpisuje CI: prefiks domenowy (osobny dla AppImage i APK, więc podpisu jednego pliku
+/// nie da się użyć dla drugiego) + SHA-256 pliku (małe litery hex).
 pub fn signed_message(sha_hex: &str) -> Vec<u8> {
-    format!("rustmail-appimage-sha256:{sha_hex}").into_bytes()
+    format!("{SIG_PREFIX}{sha_hex}").into_bytes()
 }
 
 /// Sprawdza podpis Ed25519 (surowe 64 bajty) pod wiadomością podanym kluczem publicznym.
@@ -148,7 +157,23 @@ pub async fn check_update() -> Result<UpdateInfo, String> {
 #[tauri::command]
 pub async fn install_update(app: tauri::AppHandle) -> Result<String, String> {
     use tauri::Emitter;
+    #[cfg(not(target_os = "android"))]
     let appimage = appimage_path()?;
+    // Telefon: bez zgody na instalowanie aplikacji systemowy instalator się nie otworzy – pytamy od razu,
+    // zanim cokolwiek zostanie pobrane.
+    #[cfg(target_os = "android")]
+    let apk = {
+        let allowed = tauri::async_runtime::spawn_blocking(crate::android::can_install)
+            .await
+            .map_err(|e| e.to_string())??;
+        if !allowed {
+            let _ = tauri::async_runtime::spawn_blocking(crate::android::open_install_settings).await;
+            return Err("Zezwól RustMail na instalowanie aplikacji (otworzyły się ustawienia Androida: włącz „Zezwalaj z tego źródła”), wróć tutaj i kliknij „Spróbuj ponownie”.".to_string());
+        }
+        tauri::async_runtime::spawn_blocking(crate::android::update_apk_path)
+            .await
+            .map_err(|e| e.to_string())??
+    };
     let _ = app.emit("update-stage", "prepare");
     let c = client()?;
     let r = fetch_release(&c).await?;
@@ -159,7 +184,7 @@ pub async fn install_update(app: tauri::AppHandle) -> Result<String, String> {
     let sha_name = format!("{ASSET}.sha256");
     let sig_name = format!("{ASSET}.sig");
     let find = |name: &str| r.assets.iter().find(|a| a.name == name && a.browser_download_url.starts_with(&base));
-    let bin = find(ASSET).ok_or("Wydanie nie zawiera pliku AppImage.")?;
+    let bin = find(ASSET).ok_or("Wydanie nie zawiera pliku aktualizacji dla tego systemu.")?;
     let sha = find(&sha_name).ok_or("Wydanie nie zawiera pliku z sumą SHA-256 – aktualizacja przerwana.")?;
 
     let sha_text = c
@@ -192,7 +217,10 @@ pub async fn install_update(app: tauri::AppHandle) -> Result<String, String> {
     }
 
     let _ = app.emit("update-stage", "download");
+    #[cfg(not(target_os = "android"))]
     let tmp = with_suffix(&appimage, ".new");
+    #[cfg(target_os = "android")]
+    let tmp = with_suffix(&apk, ".part");
     let cleanup = || {
         let _ = fs::remove_file(&tmp);
     };
@@ -203,7 +231,7 @@ pub async fn install_update(app: tauri::AppHandle) -> Result<String, String> {
         .and_then(|x| x.error_for_status())
         .map_err(|e| format!("Nie udało się pobrać aktualizacji: {e}"))?;
     let mut file = fs::File::create(&tmp)
-        .map_err(|e| format!("Nie można zapisać pliku obok AppImage (brak uprawnień do katalogu?): {e}"))?;
+        .map_err(|e| format!("Nie można zapisać pliku aktualizacji (brak uprawnień do katalogu?): {e}"))?;
     let mut hasher = Sha256::new();
     let mut total = 0u64;
     let expected_len = resp.content_length().unwrap_or(0);
@@ -251,11 +279,25 @@ pub async fn install_update(app: tauri::AppHandle) -> Result<String, String> {
     }
 
     let _ = app.emit("update-stage", "install");
+    // Telefon: zweryfikowany plik trafia do systemowego instalatora. Android dodatkowo sprawdza, że APK
+    // jest podpisany tym samym kluczem co zainstalowana aplikacja, i po instalacji uruchamia ją od nowa.
+    #[cfg(target_os = "android")]
+    {
+        fs::rename(&tmp, &apk).map_err(|e| format!("Nie udało się przygotować pliku aktualizacji: {e}"))?;
+        tauri::async_runtime::spawn_blocking(crate::android::install_apk)
+            .await
+            .map_err(|e| e.to_string())??;
+        return Ok(r.tag_name.trim_start_matches('v').to_string());
+    }
+    #[cfg(not(target_os = "android"))]
     fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-    let prev = with_suffix(&appimage, ".previous");
-    fs::copy(&appimage, &prev).map_err(|e| format!("Nie udało się zachować poprzedniej wersji: {e}"))?;
-    fs::rename(&tmp, &appimage).map_err(|e| format!("Nie udało się podmienić pliku aplikacji: {e}"))?;
-    Ok(r.tag_name.trim_start_matches('v').to_string())
+    #[cfg(not(target_os = "android"))]
+    {
+        let prev = with_suffix(&appimage, ".previous");
+        fs::copy(&appimage, &prev).map_err(|e| format!("Nie udało się zachować poprzedniej wersji: {e}"))?;
+        fs::rename(&tmp, &appimage).map_err(|e| format!("Nie udało się podmienić pliku aplikacji: {e}"))?;
+        Ok(r.tag_name.trim_start_matches('v').to_string())
+    }
 }
 
 #[tauri::command]

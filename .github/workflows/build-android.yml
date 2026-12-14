@@ -1,0 +1,175 @@
+name: Build Android (APK)
+
+# Wersja RustMail na telefon z Androidem (arm64, np. Poco F5).
+# Budowanie i podpisywanie są rozdzielone jak przy AppImage: kod zależności (Rust, npm, Gradle) działa
+# w zadaniu bez dostępu do kluczy; podpis APK i podpis aktualizacji (Ed25519) powstają w osobnym zadaniu.
+on:
+  push:
+    branches: [main, android]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 20
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: src-tauri
+          key: android
+
+      - name: Java 17 i NDK (preinstalowane na obrazie GitHub)
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          echo "$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+
+      - name: Ustaw wersję z tagu (tylko dla wydań)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          sed -i "0,/^version = \".*\"/s//version = \"$V\"/" src-tauri/Cargo.toml
+          sed -i "s/\"version\": \".*\"/\"version\": \"$V\"/" src-tauri/tauri.conf.json package.json
+          sed -i '/^name = "rustmail"$/{n;s/^version = ".*"/version = "'"$V"'"/}' src-tauri/Cargo.lock
+          echo "Wersja: $V"
+
+      - name: Zależności frontendu
+        run: npm ci --ignore-scripts
+
+      - name: Projekt Androida
+        run: |
+          npm run tauri android init -- --ci
+          node scripts/android-prepare.mjs
+          npm run tauri icon -- src-tauri/icons/icon.png || echo "::warning::Nie udało się wygenerować ikon Androida – zostaje ikona domyślna"
+
+      - name: Budowanie APK (arm64)
+        env:
+          RUSTMAIL_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          RUSTMAIL_GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+        run: |
+          set -o pipefail
+          if npm run tauri android build -- --apk --target aarch64 --ci 2>&1 | tee build.log; then exit 0; fi
+          # Błędy kompilacji jako adnotacje (widoczne w podsumowaniu zadania).
+          python3 - <<'PY'
+          import re
+          lines = open("build.log", errors="replace").read().splitlines()
+          out, i = [], 0
+          while i < len(lines) and len(out) < 9:
+              l = lines[i]
+              if re.match(r"^(error|e: |FAILURE|\* What went wrong)", l) or "error:" in l[:40]:
+                  chunk = lines[i:i + 14]
+                  out.append("%0A".join(x.replace("%", "%25") for x in chunk)[:3500])
+                  i += 14
+              else:
+                  i += 1
+          for o in out:
+              print("::error::" + o)
+          PY
+          exit 1
+
+      - name: Plik APK (niepodpisany)
+        run: |
+          mkdir -p dist-android
+          APK=$(find src-tauri/gen/android/app/build/outputs/apk -name '*release*.apk' | head -n1)
+          test -n "$APK"
+          echo "Zbudowano: $APK"
+          cp "$APK" dist-android/RustMail-android-unsigned.apk
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: RustMail-android-unsigned
+          path: dist-android/RustMail-android-unsigned.apk
+          if-no-files-found: error
+
+  # Tylko dla wydań: podpis APK kluczem Androida i podpis aktualizacji Ed25519, potem dołączenie do wydania.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: android
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: RustMail-android-unsigned
+          path: dist-android
+
+      - name: Podpis APK (klucz Androida)
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [ -z "${ANDROID_KEYSTORE_B64:-}" ] || [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ]; then
+            echo "::error::Brak sekretów ANDROID_KEYSTORE_B64 / ANDROID_KEYSTORE_PASSWORD (instrukcja: docs/ANDROID.md)"
+            exit 1
+          fi
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)
+          KS="$RUNNER_TEMP/rustmail.p12"
+          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$KS"
+          cd dist-android
+          "$BT/zipalign" -p -f 4 RustMail-android-unsigned.apk aligned.apk
+          "$BT/apksigner" sign --ks "$KS" --ks-type PKCS12 --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_KEYSTORE_PASSWORD --out RustMail-android.apk aligned.apk
+          rm -f "$KS" aligned.apk RustMail-android-unsigned.apk RustMail-android.apk.idsig
+          "$BT/apksigner" verify --print-certs RustMail-android.apk
+
+      - name: Suma SHA-256 i podpis aktualizacji Ed25519
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          # Klucz publiczny wkompilowany w aplikację (update.rs, UPDATE_PUBKEY). Niezgodność przerywa wydanie.
+          EXPECTED_PUBKEY_HEX: f77f42f6180af5d1a7b6e3f9f57ce18bfd3222a5d5e7c7770ca6733eef9faa47
+        run: |
+          set -euo pipefail
+          umask 077
+          if [ -z "${UPDATE_SIGNING_KEY:-}" ]; then echo "Brak sekretu UPDATE_SIGNING_KEY"; exit 1; fi
+          cd dist-android
+          sha256sum RustMail-android.apk > RustMail-android.apk.sha256
+          SHA=$(cut -d' ' -f1 RustMail-android.apk.sha256)
+          KEY="$RUNNER_TEMP/signing-key.pem"
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$KEY"
+          GOT=$(openssl pkey -in "$KEY" -pubout -outform DER | tail -c 32 | od -An -tx1 -v | tr -d ' \n')
+          if [ "$GOT" != "$EXPECTED_PUBKEY_HEX" ]; then rm -f "$KEY"; echo "Klucz podpisu nie pasuje do klucza publicznego w aplikacji"; exit 1; fi
+          printf 'rustmail-apk-sha256:%s' "$SHA" > "$RUNNER_TEMP/msg"
+          openssl pkeyutl -sign -rawin -inkey "$KEY" -in "$RUNNER_TEMP/msg" -out RustMail-android.apk.sig
+          openssl pkey -in "$KEY" -pubout -out "$RUNNER_TEMP/pub.pem"
+          openssl pkeyutl -verify -rawin -pubin -inkey "$RUNNER_TEMP/pub.pem" -in "$RUNNER_TEMP/msg" -sigfile RustMail-android.apk.sig
+          rm -f "$KEY"
+          test "$(wc -c < RustMail-android.apk.sig)" -eq 64
+
+      - name: Poczekaj na wydanie z AppImage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Wydanie tworzy workflow AppImage; dokładamy do niego pliki zamiast tworzyć drugie.
+          for i in $(seq 1 60); do
+            if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
+            sleep 30
+          done
+          echo "::warning::Nie ma jeszcze wydania $GITHUB_REF_NAME – zostanie utworzone"
+
+      - name: Dołącz pliki do wydania
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          files: dist-android/*

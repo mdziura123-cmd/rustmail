@@ -6,7 +6,7 @@ import { isThemeId, resolveTheme } from "./themes";
 import { bindAppLock, useAppLock } from "./appLock";
 import { LockScreen } from "./LockScreen";
 
-function parse(raw: string | null): CalPrefill | null {
+export function parseCalPrefill(raw: string | null): CalPrefill | null {
   if (!raw) return null;
   try {
     const v: unknown = JSON.parse(raw);
@@ -60,8 +60,8 @@ export default function CalendarWindow() {
 
   useEffect(() => {
     let un: (() => void) | undefined;
-    void api.calTakePrefill().then((p) => { const v = parse(p); if (v) { setPrefill(v); setGen((n) => n + 1); } }).catch(() => undefined);
-    void listen<string>("cal-prefill", (e) => { const v = parse(e.payload); if (v) { setPrefill(v); setGen((n) => n + 1); } }).then((f) => { un = f; });
+    void api.calTakePrefill().then((p) => { const v = parseCalPrefill(p); if (v) { setPrefill(v); setGen((n) => n + 1); } }).catch(() => undefined);
+    void listen<string>("cal-prefill", (e) => { const v = parseCalPrefill(e.payload); if (v) { setPrefill(v); setGen((n) => n + 1); } }).then((f) => { un = f; });
     return () => un?.();
   }, []);
 

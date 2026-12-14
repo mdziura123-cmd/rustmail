@@ -1,5 +1,6 @@
 import type { AppInfo } from "./types";
 import type { Updater } from "./useUpdater";
+import { IS_ANDROID } from "./platform";
 
 interface Props {
   info: AppInfo | null;
@@ -54,7 +55,13 @@ export function StatusBar({ info, u, outboxCount, onOutbox }: Props) {
           <button className="small" onClick={u.dismiss}>Później</button>
         </>
       )}
-      {(phase === "ready" || phase === "rolledback") && (
+      {phase === "ready" && IS_ANDROID && (
+        <>
+          <span>Potwierdź instalację w oknie Androida.</span>
+          <button className="small" onClick={u.dismiss}>OK</button>
+        </>
+      )}
+      {(phase === "ready" || phase === "rolledback") && !IS_ANDROID && (
         <>
           <span>{phase === "ready" ? "Aktualizacja gotowa." : "Przywrócono poprzednią wersję."} Uruchom ponownie, aby ją zastosować.</span>
           <button className="small solid" onClick={() => void u.restart()}>Uruchom ponownie</button>

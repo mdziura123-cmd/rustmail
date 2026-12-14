@@ -111,7 +111,14 @@ fn finish(mut cmd: std::process::Command, title: &str, body: &str) -> std::proce
     cmd
 }
 
+/// Android: powiadomienie systemowe (dotknięcie otwiera aplikację).
+#[cfg(target_os = "android")]
+pub fn send(title: &str, body: &str) -> Result<(), String> {
+    crate::android::notify(&clean_text(title, 80), &clean_text(body, 400))
+}
+
 /// Pokazuje powiadomienie przez `notify-send`. Brak programu lub błąd nie przerywają pracy aplikacji.
+#[cfg(not(target_os = "android"))]
 pub fn send(title: &str, body: &str) -> Result<(), String> {
     let mut cmd = finish(command(title, body), title, body);
     cmd.stdout(std::process::Stdio::null());
@@ -140,6 +147,16 @@ pub const QUICK_ACTIONS: [(&str, &str); 2] = [("read", "Oznacz jako przeczytaną
 pub fn send_click(app: &tauri::AppHandle, title: &str, body: &str, target: String, quick: Option<Quick>) {
     use tauri::Emitter;
     let (app, t, b) = (app.clone(), title.to_string(), body.to_string());
+    #[cfg(target_os = "android")]
+    {
+        // Telefon: zwykłe powiadomienie, dotknięcie otwiera aplikację.
+        let _ = (app, target, quick);
+        std::thread::spawn(move || {
+            let _ = send(&t, &b);
+        });
+        return;
+    }
+    #[cfg(not(target_os = "android"))]
     std::thread::spawn(move || {
         let mut cmd = command(&t, &b);
         cmd.arg("--action=default=Otwórz");

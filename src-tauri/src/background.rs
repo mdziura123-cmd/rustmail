@@ -12,11 +12,12 @@ use std::{
     time::Duration,
 };
 
+#[cfg(desktop)]
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Manager,
 };
+use tauri::{AppHandle, Manager};
 
 use crate::{badge, launcher};
 
@@ -34,6 +35,14 @@ static LAST_UNREAD: AtomicU32 = AtomicU32::new(u32::MAX);
 static SNI_ON: AtomicBool = AtomicBool::new(false);
 
 /// Ustawia znacznik nowych wiadomości: kropkę na ikonie zasobnika, podpowiedź i licznik na ikonie w pasku.
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+pub fn set_unread(app: AppHandle, count: u32) {
+    // Telefon: brak zasobnika i licznika na ikonie (licznik pokazują powiadomienia).
+    let _ = (app, LAST_UNREAD.swap(count, Ordering::SeqCst), &SNI_ON);
+}
+
+#[cfg(target_os = "linux")]
 #[tauri::command]
 pub fn set_unread(app: AppHandle, count: u32) {
     if LAST_UNREAD.swap(count, Ordering::SeqCst) == count {
@@ -109,6 +118,12 @@ pub fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+#[cfg(mobile)]
+pub fn show_main(app: &AppHandle) {
+    let _ = app;
+}
+
+#[cfg(desktop)]
 pub fn show_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
@@ -119,6 +134,14 @@ pub fn show_main(app: &AppHandle) {
 
 // ---------- ikona w zasobniku ----------
 
+/// Telefon nie ma zasobnika: zamknięcie okna kończy pracę jak zwykła aplikacja Androida.
+#[cfg(mobile)]
+pub fn init_tray(app: &AppHandle) {
+    let _ = app;
+    TRAY_OK.store(false, Ordering::SeqCst);
+}
+
+#[cfg(desktop)]
 fn build_tray(app: &AppHandle) -> Result<(), String> {
     let show = MenuItem::with_id(app, "show", "Pokaż RustMail", true, None::<&str>).map_err(|e| e.to_string())?;
     let quit = MenuItem::with_id(app, "quit", "Zakończ RustMail", true, None::<&str>).map_err(|e| e.to_string())?;
@@ -143,11 +166,13 @@ fn build_tray(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+#[cfg(desktop)]
 /// Tworzy ikonę w zasobniku. Biblioteka zasobnika może zapaść się (panic), gdy w systemie brakuje
 /// obsługi – wtedy aplikacja działa dalej bez zasobnika, a zamknięcie okna zamyka program jak dotąd.
 pub fn init_tray(app: &AppHandle) {
     // Najpierw własna ikona (lewy przycisk od razu otwiera okno); `RUSTMAIL_TRAY=tauri` wymusza starą ikonę.
     let force_old = std::env::var("RUSTMAIL_TRAY").map(|v| v == "tauri").unwrap_or(false);
+    #[cfg(target_os = "linux")]
     if !force_old {
         if let Some(icon) = app.default_window_icon() {
             let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::sni::start(app, icon.rgba(), icon.width(), icon.height()))).unwrap_or(false);

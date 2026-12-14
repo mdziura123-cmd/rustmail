@@ -1,0 +1,41 @@
+# RustMail na Androida
+
+Ten sam kod co na komputerze, zbudowany jako aplikacja Androida (arm64 – np. Poco F5).
+
+## Instalacja z pliku
+
+1. Na stronie wydania (GitHub → Releases) pobierz na telefonie **RustMail-android.apk**.
+2. Otwórz pobrany plik. Android zapyta o zgodę na instalowanie z przeglądarki / menedżera plików – zezwól.
+3. Zainstaluj i uruchom. Przy pierwszym starcie RustMail zapyta o zgodę na powiadomienia.
+
+## Aktualizacje (jak na komputerze)
+
+RustMail sam sprawdza wydania na GitHubie. Gdy jest nowa wersja, pyta „Zaktualizować?”, pobiera plik,
+sprawdza sumę SHA-256 i podpis Ed25519 wydawcy (ten sam klucz co dla AppImage), a potem otwiera systemowy
+instalator Androida – wystarczy stuknąć „Zaktualizuj”. Android dodatkowo sprawdza, że nowa wersja jest
+podpisana tym samym kluczem APK co zainstalowana. Za pierwszym razem trzeba zezwolić RustMail na
+„Instalowanie nieznanych aplikacji” – aplikacja sama otwiera właściwy ekran ustawień.
+
+Przywracania poprzedniej wersji (jak w AppImage) na Androidzie nie ma – system nie pozwala instalować
+starszej wersji na nowszą.
+
+## Czym wersja na telefon różni się od komputerowej
+
+- Sekrety (tokeny, hasło WP, klucz bazy) leżą w prywatnym katalogu aplikacji, do którego Android nie wpuszcza
+  innych aplikacji i który szyfruje razem z blokadą ekranu (na komputerze: KDE Wallet).
+- Kalendarz otwiera się na całym ekranie w aplikacji, nie w osobnym oknie.
+- Załączniki i eksporty trafiają do folderu **Download/RustMail**.
+- Logowanie Gmail: po zalogowaniu w przeglądarce wróć do RustMail – logowanie dokończy się samo.
+- Poczta jest sprawdzana, gdy aplikacja jest otwarta lub niedawno używana; Android usypia aplikacje w tle.
+- Brak: drukowania, OpenPGP (wymaga programu GnuPG), skanowania ClamAV, ikony w zasobniku.
+
+## Klucz podpisu APK (jednorazowo, przed pierwszym wydaniem z APK)
+
+Na Bazzite: `bash scripts/android-klucz.sh` i dodaj dwa sekrety, które wypisze
+(`ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`). Bez nich wydanie zawiera tylko AppImage.
+**Zachowaj kopię pliku `rustmail-android.p12` i hasła** – bez nich telefon nie przyjmie aktualizacji.
+
+## Budowanie
+
+Workflow `.github/workflows/build-android.yml`: przy każdym wypchnięciu na `main` buduje APK (artefakt
+niepodpisany, do sprawdzenia kompilacji), a przy tagu `v*` podpisuje go i dołącza do wydania obok AppImage.

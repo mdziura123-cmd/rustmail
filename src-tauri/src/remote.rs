@@ -79,9 +79,17 @@ pub async fn fetch_image(url: &str) -> Result<String, String> {
     Err("Zbyt wiele przekierowań.".to_string())
 }
 
+#[cfg(not(target_os = "android"))]
 fn downloads_dir() -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME").ok_or("Nie znaleziono katalogu domowego.")?;
     Ok(PathBuf::from(home).join("Downloads"))
+}
+
+/// Telefon: wspólny folder „Download” (widoczny w aplikacji Pliki). Android pozwala aplikacji
+/// tworzyć tam własne pliki bez dodatkowych uprawnień.
+#[cfg(target_os = "android")]
+fn downloads_dir() -> Result<PathBuf, String> {
+    Ok(PathBuf::from("/storage/emulated/0/Download/RustMail"))
 }
 
 /// Zapisuje załącznik w ~/Downloads pod bezpieczną, unikalną nazwą, z prawami 0600 od samego utworzenia
@@ -96,8 +104,20 @@ pub fn save_download(name: &str, data: &[u8]) -> Result<PathBuf, String> {
 /// Otwiera adres w przeglądarce systemowej (tylko http, https, mailto).
 pub fn open_external(url: &str) -> Result<(), String> {
     safety::check_open_url(url)?;
+    launch_browser(url.trim())
+}
+
+/// Uruchamia przeglądarkę systemową dla już sprawdzonego adresu.
+#[cfg(target_os = "android")]
+pub fn launch_browser(url: &str) -> Result<(), String> {
+    crate::android::open_url(url)
+}
+
+/// Uruchamia przeglądarkę systemową dla już sprawdzonego adresu.
+#[cfg(not(target_os = "android"))]
+pub fn launch_browser(url: &str) -> Result<(), String> {
     let mut cmd = std::process::Command::new("xdg-open");
-    cmd.arg(url.trim());
+    cmd.arg(url);
     // Zmienne środowiska AppImage mogłyby zepsuć uruchamianie przeglądarki systemowej.
     for k in ["LD_LIBRARY_PATH", "LD_PRELOAD", "APPDIR", "GDK_PIXBUF_MODULE_FILE"] {
         cmd.env_remove(k);

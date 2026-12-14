@@ -777,3 +777,10 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; margin: 0 1px; bor
 .side-compact > .sidebar:not(.drawer) .saved-row .folder > span, .side-compact > .sidebar:not(.drawer) .saved-del { display: none; }
 .save-search { margin-left: auto; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: var(--fs-sm); white-space: nowrap; }
 .save-search:hover { border-color: var(--accent); color: var(--accent); }
+
+/* ---------- Telefon z Androidem (jedno okno, bez przycisków okna, większe cele dotyku) ---------- */
+html.is-android .tb-btns, html.is-android .print-only-desktop { display: none !important; }
+html.is-android .titlebar { padding-right: 8px; }
+html.is-android .cal-modal { width: 100vw; max-height: 100vh; border-radius: 0; }
+html.is-android .modal { max-width: 100vw; }
+html.is-android .rail-btn { min-height: 44px; }

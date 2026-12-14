@@ -1,12 +1,13 @@
 import { useEffect, useRef } from "react";
 import type { Stage, Updater } from "./useUpdater";
+import { IS_ANDROID } from "./platform";
 
 const STEPS: { id: Stage; label: string }[] = [
   { id: "wait", label: "Kończenie bieżących operacji" },
   { id: "prepare", label: "Sprawdzanie podpisu wydania" },
   { id: "download", label: "Pobieranie nowej wersji" },
   { id: "checksum", label: "Sprawdzanie sumy kontrolnej" },
-  { id: "install", label: "Instalowanie" },
+  { id: "install", label: IS_ANDROID ? "Przekazanie do instalatora Androida" : "Instalowanie" },
 ];
 
 const stroke = { fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round" } as const;
@@ -76,7 +77,9 @@ export function UpdateDialog({ u }: { u: Updater }) {
           <>
             <Badge kind="update" />
             <h3 id="upd-title">Aktualizacja do wersji {to}</h3>
-            <p className="hint">Nie zamykaj aplikacji. Po zakończeniu poprosimy o ponowne uruchomienie.</p>
+            <p className="hint">{IS_ANDROID
+              ? "Nie zamykaj aplikacji. Na końcu Android zapyta, czy zainstalować aktualizację."
+              : "Nie zamykaj aplikacji. Po zakończeniu poprosimy o ponowne uruchomienie."}</p>
             <ol className="upd-steps" aria-live="polite">
               {STEPS.map((s, i) => {
                 const st = i < cur ? "done" : i === cur ? "now" : "todo";
@@ -97,7 +100,23 @@ export function UpdateDialog({ u }: { u: Updater }) {
           </>
         )}
 
-        {showReady && (
+        {showReady && IS_ANDROID && (
+          <>
+            <Badge kind="ok" />
+            <h3 id="upd-title">Wersja {to} jest gotowa do instalacji</h3>
+            <p className="hint">
+              Podpis i suma kontrolna się zgadzają. Android pokazał okno instalacji – stuknij „Zaktualizuj”
+              (lub „Zainstaluj”). RustMail zamknie się na chwilę i wróci już w nowej wersji; konta i poczta zostają.
+            </p>
+            <p className="hint">Jeśli okno instalacji się nie pojawiło, stuknij „Zainstaluj ponownie”.</p>
+            <div className="modal-actions">
+              <button className="primary" onClick={() => void u.install()}>Zainstaluj ponownie</button>
+              <button onClick={u.later}>Zamknij</button>
+            </div>
+          </>
+        )}
+
+        {showReady && !IS_ANDROID && (
           <>
             <Badge kind="ok" />
             <h3 id="upd-title">Wersja {to} jest zainstalowana</h3>

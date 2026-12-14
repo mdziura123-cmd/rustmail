@@ -5,6 +5,7 @@ import CalendarWindow from "./CalendarWindow";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { applyDisplay } from "./display";
+import "./platform";
 
 applyDisplay();
 

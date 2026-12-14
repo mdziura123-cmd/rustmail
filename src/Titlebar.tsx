@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { IS_ANDROID } from "./platform";
 
 /** Własny pasek tytułu w kolorach motywu (systemowy pasek jest wyłączony w tauri.conf.json). */
 export default function Titlebar({ children, center }: { children?: ReactNode; center?: ReactNode }) {
@@ -36,7 +37,7 @@ export default function Titlebar({ children, center }: { children?: ReactNode; c
       <div className="tb-center" data-tauri-drag-region>{center}</div>
       <div className="tb-right" data-tauri-drag-region>
         {children}
-      <div className="tb-btns">
+      {!IS_ANDROID && <div className="tb-btns">
         <button className="tb-btn" aria-label="Minimalizuj" title="Minimalizuj" onClick={run((w) => w.minimize())}>
           <svg width="12" height="12" viewBox="0 0 12 12"><path d="M2 6.5h8" stroke="currentColor" strokeWidth="1.4" fill="none" /></svg>
         </button>
@@ -50,7 +51,7 @@ export default function Titlebar({ children, center }: { children?: ReactNode; c
         <button className="tb-btn tb-close" aria-label="Zamknij" title="Zamknij" onClick={run((w) => w.close())}>
           <svg width="12" height="12" viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" strokeWidth="1.4" fill="none" /></svg>
         </button>
-      </div>
+      </div>}
       </div>
     </div>
   );

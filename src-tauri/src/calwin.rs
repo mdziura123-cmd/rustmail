@@ -3,7 +3,9 @@
 
 use std::sync::Mutex;
 
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, State};
+#[cfg(desktop)]
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 const LABEL: &str = "calendar";
 const MAX_PREFILL: usize = 4000;
@@ -20,7 +22,16 @@ fn clean(p: Option<String>) -> Result<Option<String>, String> {
     }
 }
 
+/// Telefon ma jedno okno: interfejs pokazuje kalendarz na całym ekranie sam, bez tego polecenia.
+#[cfg(mobile)]
+#[tauri::command]
+pub fn open_calendar_window(app: AppHandle, state: State<'_, CalPrefill>, prefill: Option<String>) -> Result<(), String> {
+    let _ = (app, state, clean(prefill)?);
+    Err("Na telefonie kalendarz otwiera się w oknie aplikacji.".to_string())
+}
+
 /// Otwiera okno kalendarza (lub wysuwa istniejące). `prefill` to JSON z danymi nowego wydarzenia.
+#[cfg(desktop)]
 #[tauri::command]
 pub fn open_calendar_window(app: AppHandle, state: State<'_, CalPrefill>, prefill: Option<String>) -> Result<(), String> {
     let prefill = clean(prefill)?;
@@ -53,6 +64,9 @@ pub fn cal_take_prefill(state: State<'_, CalPrefill>) -> Option<String> {
 
 #[tauri::command]
 pub fn close_calendar_window(app: AppHandle) {
+    #[cfg(mobile)]
+    let _ = app;
+    #[cfg(desktop)]
     if let Some(w) = app.get_webview_window(LABEL) {
         let _ = w.close();
     }

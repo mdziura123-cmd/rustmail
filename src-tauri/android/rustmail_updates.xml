@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Jedyny katalog udostępniany instalatorowi Androida: pobrana i zweryfikowana aktualizacja. -->
+<paths>
+    <cache-path name="updates" path="updates/" />
+</paths>

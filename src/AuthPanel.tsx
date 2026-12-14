@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { AuthStatus } from "./types";
+import { IS_ANDROID } from "./platform";
 
 interface Props {
   auth: AuthStatus;
@@ -39,6 +40,7 @@ export function AuthPanel({ auth, error, busy, onSave, onSignIn, onClear }: Prop
       ) : (
         <>
           <p>Kliknij przycisk, aby zalogować się przez Google. Otworzy się przeglądarka, a po zalogowaniu wrócisz tutaj. RustMail nie widzi Twojego hasła.</p>
+          {IS_ANDROID && <p className="hint">Na telefonie: po zalogowaniu w przeglądarce wróć do RustMail (przyciskiem „Wstecz” lub z listy ostatnich aplikacji) – logowanie dokończy się samo.</p>}
           <button className="solid" disabled={busy} onClick={onSignIn}>
             {busy ? "Czekam na logowanie w przeglądarce…" : "Zaloguj przez Google"}
           </button>

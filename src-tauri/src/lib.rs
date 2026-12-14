@@ -4,7 +4,10 @@ mod autoreply;
 mod printing;
 mod auth;
 mod background;
+#[cfg(target_os = "linux")]
 mod sni;
+#[cfg(target_os = "android")]
+mod android;
 mod weather;
 mod backup;
 mod calendar;
@@ -48,6 +51,7 @@ mod consent;
 mod translate;
 mod update;
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Obejście znanych problemów renderowania WebKitGTK (biała/pusta ramka)
     // na części sterowników GPU. Można nadpisać: WEBKIT_DISABLE_DMABUF_RENDERER=0.
@@ -59,9 +63,15 @@ pub fn run() {
     // Jedna kopia aplikacji: drugie uruchomienie (np. z przypiętego skrótu) tylko pokazuje okno pierwszej.
     let instance = background::single_instance();
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Android: most do systemu (otwieranie adresów, instalacja aktualizacji, powiadomienia).
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(android::init());
+
+    builder
         .on_window_event(|window, event| {
             // Zamknięcie okna zostawia aplikację w zasobniku (poczta i powiadomienia działają dalej).
+            #[cfg(desktop)]
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
                     match background::close_action() {
@@ -77,6 +87,8 @@ pub fn run() {
                     }
                 }
             }
+            #[cfg(mobile)]
+            let _ = (window, event);
         })
         .manage(auth::AppState::new())
         .manage(notify::Notifier::default())
@@ -93,6 +105,11 @@ pub fn run() {
             // Katalogi aplikacji (konfiguracja, dane, pamięć podręczna) są dostępne tylko dla właściciela.
             for d in [app.path().app_config_dir(), app.path().app_data_dir(), app.path().app_cache_dir()].into_iter().flatten() {
                 let _ = privfs::ensure_private_dir(&d);
+            }
+            // Android: sekrety w prywatnym katalogu aplikacji (musi być ustawione przed pierwszym użyciem).
+            #[cfg(target_os = "android")]
+            if let Ok(dir) = app.path().app_data_dir() {
+                secrets::set_dir(dir.join("vault"));
             }
             // Własny, odizolowany pęk kluczy OpenPGP (osobny od ~/.gnupg użytkownika).
             if let Ok(dir) = app.path().app_data_dir() {
