@@ -5,7 +5,7 @@ name: Build Android (APK)
 # w zadaniu bez dostępu do kluczy; podpis APK i podpis aktualizacji (Ed25519) powstają w osobnym zadaniu.
 on:
   push:
-    branches: [main, android]
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 
