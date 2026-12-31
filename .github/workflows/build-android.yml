@@ -125,9 +125,16 @@ jobs:
             echo "::error::Brak sekretów ANDROID_KEYSTORE_B64 / ANDROID_KEYSTORE_PASSWORD (instrukcja: docs/ANDROID.md)"
             exit 1
           fi
+          # Wklejone sekrety często mają dodatki (nowa linia, spacje, etykieta „Wartość:”). Hasło ze skryptu
+          # android-klucz.sh to jedno słowo z liter i cyfr, więc bierzemy ostatnie słowo; base64 – bez białych znaków.
+          ANDROID_KEYSTORE_PASSWORD=$(printf '%s' "$ANDROID_KEYSTORE_PASSWORD" | tr -d '\r' | awk 'NF{w=$NF} END{print w}')
+          export ANDROID_KEYSTORE_PASSWORD
+          if printf '%s' "$ANDROID_KEYSTORE_PASSWORD" | LC_ALL=C grep -q '[^ -~]'; then
+            echo "::error::Hasło w ANDROID_KEYSTORE_PASSWORD zawiera znaki spoza ASCII – wklej samo hasło (litery i cyfry)"; exit 1
+          fi
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)
           KS="$RUNNER_TEMP/rustmail.p12"
-          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > "$KS"
+          printf '%s' "$ANDROID_KEYSTORE_B64" | tr -d ' \r\n\t' | base64 -d > "$KS"
           cd dist-android
           "$BT/zipalign" -p -f 4 RustMail-android-unsigned.apk aligned.apk
           "$BT/apksigner" sign --ks "$KS" --ks-type PKCS12 --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
