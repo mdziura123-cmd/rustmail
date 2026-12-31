@@ -48,6 +48,13 @@ class BarsArgs {
 }
 
 /**
+ * Udostępnia instalatorowi pobraną aktualizację. Musi być osobną klasą: Android rozróżnia dostawców po nazwie
+ * klasy, a szablon Tauri ma już własny wpis androidx.core.content.FileProvider – drugi taki sam jest pomijany
+ * i instalator nie może odczytać pliku („Podczas analizowania pakietu wystąpił problem”).
+ */
+class UpdateFileProvider : FileProvider()
+
+/**
  * Most RustMail ↔ Android. Wywoływany wyłącznie z kodu Rust (src-tauri/src/android.rs), nie ze strony.
  * Aktualizacja jest pobierana i weryfikowana (SHA-256 + podpis Ed25519) po stronie Rust; tutaj tylko
  * przekazujemy gotowy plik systemowemu instalatorowi, który sprawdza jeszcze podpis APK.

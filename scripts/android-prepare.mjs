@@ -44,7 +44,7 @@ for (const p of perms) {
 if (!m.includes("rustmail_updates")) {
   const provider = `
         <provider
-            android:name="androidx.core.content.FileProvider"
+            android:name="pl.rustmail.app.UpdateFileProvider"
             android:authorities="\${applicationId}.updates"
             android:exported="false"
             android:grantUriPermissions="true">
@@ -57,6 +57,10 @@ if (!m.includes("rustmail_updates")) {
   if (i < 0) throw new Error("Nieoczekiwany AndroidManifest.xml");
   m = m.slice(0, i) + provider.trimStart() + m.slice(i + "</application>".length);
 }
+// Dwa wpisy tej samej klasy: Android rejestruje tylko pierwszy, a drugi przestaje działać bez ostrzeżenia.
+const names = [...m.matchAll(/<provider[^>]*?android:name="([^"]+)"/g)].map((x) => x[1]);
+const dup = names.find((n, i) => names.indexOf(n) !== i);
+if (dup) throw new Error("Powtórzony provider w AndroidManifest.xml: " + dup);
 writeFileSync(mf, m);
 
 // 4. ProGuard: klasy wołane przez Tauri po nazwie nie mogą zostać usunięte ani przemianowane.
