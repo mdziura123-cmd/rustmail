@@ -998,7 +998,7 @@ html.is-android .compose .att-list li { flex: none; padding: 4px 4px 4px 14px; b
 html.is-android .editor { margin: 0; min-height: 110px; border: 0; border-radius: 0; }
 html.is-android .editable { padding: 16px; font-size: 16px; line-height: 1.5; }
 .phone-ed .editable.blank::before { content: attr(data-placeholder); color: var(--muted); pointer-events: none; float: left; height: 0; }
-.phone-ed .toolbar { order: 2; flex-wrap: nowrap; overflow-x: auto; padding: 6px 10px; border-top: 1px solid var(--line); border-bottom: 0; scrollbar-width: none; }
+.phone-ed .toolbar { order: 2; flex: none; flex-wrap: nowrap; overflow-x: auto; padding: 6px 10px; border-top: 1px solid var(--line); border-bottom: 0; scrollbar-width: none; }
 .phone-ed .toolbar > * { flex: none; min-width: 42px; min-height: 40px; }
 .phone-ed :is(.emoji-pop, .linkbar) { order: 1; }
 .phone-ed .emoji-pop > :is(.hint, button) { display: none; }
@@ -1047,7 +1047,7 @@ html.is-android .editable { padding: 16px; font-size: 16px; line-height: 1.5; }
 .upd-facts { gap: 6px; font-size: var(--fs-sm); color: var(--muted); }
 .upd-facts .ai { flex: none; margin-top: 1px; color: var(--muted); }
 .upd-body > :last-child:not(.upd-actions) { margin-bottom: 24px; }
-.upd-actions { position: sticky; bottom: 0; z-index: 1; display: grid; gap: 4px; padding: 8px 0 16px; background: var(--panel); }
+.upd-actions { position: sticky; bottom: 0; z-index: 1; display: grid; gap: 4px; margin: 0 -4px; padding: 8px 4px 16px; background: var(--panel); }
 .upd-actions button { text-align: center; min-height: 46px; border-radius: 23px; font-size: 15px; font-weight: 600; }
 .upd-actions button:not(.primary) { color: var(--muted); }
 .upd-dots { list-style: none; display: flex; gap: 6px; margin: 0; padding: 0; }
