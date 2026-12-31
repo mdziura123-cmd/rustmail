@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { getReaderScale, readerVersion, stepReaderScale, subscribeReader, READER_SCALES } from "./readerPrefs";
+import { IS_ANDROID } from "./platform";
 import { EmojiText } from "./EmojiText";
 import { api, errText } from "./api";
 import { analyzeLink, type LinkAnalysis } from "./linkCheck";
@@ -168,9 +169,11 @@ function MessageContent({ m, strict }: { m: MessageView; strict: boolean }) {
       )}
       {clean.remoteImages > 0 && !allowImages && (
         <div className="img-bar" role="status">
-          <span>Zablokowano zdalne obrazy ({clean.remoteImages}) – mogą ujawniać, że otworzyłeś wiadomość.</span>
-          <button className="small" onClick={() => setShowImages(true)}>Pokaż obrazy</button>
-          {!m.mine && !strict && <button className="small" onClick={() => { trustSender(); }}>Zawsze ufaj {m.fromEmail}</button>}
+          {IS_ANDROID
+            ? <span>Zablokowane obrazy: {clean.remoteImages}</span>
+            : <span>Zablokowano zdalne obrazy ({clean.remoteImages}) – mogą ujawniać, że otworzyłeś wiadomość.</span>}
+          <button className="small" onClick={() => setShowImages(true)}>{IS_ANDROID ? "Pokaż" : "Pokaż obrazy"}</button>
+          {!m.mine && !strict && <button className="small" onClick={() => { trustSender(); }} title={`Zawsze pokazuj obrazy od ${m.fromEmail}`}>{IS_ANDROID ? "Zawsze" : `Zawsze ufaj ${m.fromEmail}`}</button>}
         </div>
       )}
       {isTrusted && clean.remoteImages > 0 && (

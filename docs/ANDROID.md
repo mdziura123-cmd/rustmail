@@ -25,7 +25,9 @@ starszej wersji na nowszą.
 
 - Sekrety (tokeny, hasło WP, klucz bazy) leżą w prywatnym katalogu aplikacji, do którego Android nie wpuszcza
   innych aplikacji i który szyfruje razem z blokadą ekranu (na komputerze: KDE Wallet).
-- Kalendarz otwiera się na całym ekranie w aplikacji, nie w osobnym oknie.
+- Kalendarz i ustawienia otwierają się na całym ekranie w aplikacji; dolny pasek działów zostaje widoczny.
+- Aktualizacje sprawdza się ręcznie: ikona w Ustawieniach albo na dole panelu folderów (automat jest domyślnie wyłączony).
+- Motyw „Oszczędny” (czysta czerń, bez animacji) zmniejsza pobór energii na ekranach OLED/AMOLED.
 - Załączniki i eksporty trafiają do folderu **Download/RustMail**.
 - Logowanie Gmail: po zalogowaniu w przeglądarce wróć do RustMail – logowanie dokończy się samo.
 - Praca w tle (Ustawienia → Powiadomienia): „od razu” (stałe połączenie IMAP IDLE, stałe ciche powiadomienie),

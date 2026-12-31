@@ -4,7 +4,7 @@
   "version": "0.3.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node scripts/copy-dict.mjs && vite",
     "build": "node scripts/copy-dict.mjs && tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/test.mjs",

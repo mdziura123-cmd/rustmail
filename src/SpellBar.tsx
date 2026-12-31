@@ -18,10 +18,12 @@ interface Props {
   /** Zmienia się po każdej zmianie treści – uruchamia (z opóźnieniem) ponowne sprawdzenie. */
   tick: number;
   api: { current: EditorApi | null };
+  /** Telefon: sam wybór języka w dolnym pasku. */
+  compact?: boolean;
 }
 
 /** Pasek pisowni pod edytorem: sprawdza tekst w trakcie pisania i podpowiada poprawki. */
-export function SpellBar({ getHtml, tick, api }: Props) {
+export function SpellBar({ getHtml, tick, api, compact }: Props) {
   const [mode, setMode] = useState<Mode>(loadMode);
   const [status, setStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
@@ -121,16 +123,16 @@ export function SpellBar({ getHtml, tick, api }: Props) {
   const act = (f: () => void) => { setMenu(null); f(); };
 
   return (
-    <div className="spellbar" role="region" aria-label="Sprawdzanie pisowni">
+    <div className={"spellbar" + (compact ? " compact" : "")} role="region" aria-label="Sprawdzanie pisowni">
       <label className="spell-lang">
-        Pisownia:{" "}
-        <select value={mode} onChange={(e) => changeMode(e.target.value as Mode)}>
-          <option value="pl">polska</option>
-          <option value="en">angielska</option>
-          <option value="off">wyłączona</option>
+        {!compact && <>Pisownia:{" "}</>}
+        <select value={mode} aria-label="Pisownia" onChange={(e) => changeMode(e.target.value as Mode)}>
+          <option value="pl">{compact ? "Słownik PL" : "polska"}</option>
+          <option value="en">{compact ? "Słownik EN" : "angielska"}</option>
+          <option value="off">{compact ? "Bez słownika" : "wyłączona"}</option>
         </select>
       </label>
-      {status === "loading" && <span className="hint">Wczytywanie słownika…</span>}
+      {status === "loading" && !compact && <span className="hint">Wczytywanie słownika…</span>}
       {status === "error" && <span className="hint">Sprawdzanie pisowni niedostępne: {error}</span>}
       {menu && (
         <div className="spell-menu" role="menu" aria-label={`Poprawki dla słowa ${menu.w}`}

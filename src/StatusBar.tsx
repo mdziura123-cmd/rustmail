@@ -7,6 +7,8 @@ interface Props {
   u: Updater;
   outboxCount: number;
   onOutbox: () => void;
+  /** Układ z pełną belką (komputer, tablet). */
+  wide: boolean;
 }
 
 const stroke = { fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round" } as const;
@@ -21,8 +23,17 @@ function RefreshIcon() {
 }
 
 /** Dolna belka: nazwa i wersja, sprawdzanie aktualizacji, kolejka do wysłania. Ustawienia i kalendarz są na bocznej belce. */
-export function StatusBar({ info, u, outboxCount, onOutbox }: Props) {
+export function StatusBar({ info, u, outboxCount, onOutbox, wide }: Props) {
   const { phase } = u;
+
+  // Telefon: przebieg aktualizacji pokazuje okno, więc na belce jest tylko kolejka.
+  if (IS_ANDROID && !wide) {
+    return outboxCount > 0 ? (
+      <footer className="status">
+        <button className="linklike plain grow" onClick={onOutbox}>Do wysłania i odłożone ({outboxCount})</button>
+      </footer>
+    ) : null;
+  }
 
   // Podczas aktualizacji na belce jest tylko pasek postępu.
   if (phase === "installing") {
@@ -49,19 +60,13 @@ export function StatusBar({ info, u, outboxCount, onOutbox }: Props) {
       {checking && <span>Sprawdzanie…</span>}
       {phase === "uptodate" && <span>Masz najnowszą wersję{u.info ? ` (${u.info.current})` : ""}.</span>}
       {phase === "available" && u.info && (
-        <>
-          <span title={u.info.notes || undefined}>Dostępna nowa wersja <b>{u.info.latest}</b>. Zaktualizować?</span>
-          <button className="small solid" onClick={u.ask}>Zaktualizuj…</button>
-          <button className="small" onClick={u.dismiss}>Później</button>
-        </>
+        <button className="upd-pill" onClick={u.ask} title={`Pokaż, co nowego w wersji ${u.info.latest}`}>
+          <svg viewBox="0 0 24 24" aria-hidden="true" {...stroke}><path d="M12 4v11M7 10l5 5 5-5M5 20h14" /></svg>
+          <span>Nowa wersja <b>{u.info.latest}</b></span>
+          <span className="upd-pill-go">Zobacz</span>
+        </button>
       )}
-      {phase === "ready" && IS_ANDROID && (
-        <>
-          <span>Potwierdź instalację w oknie Androida.</span>
-          <button className="small" onClick={u.dismiss}>OK</button>
-        </>
-      )}
-      {(phase === "ready" || phase === "rolledback") && !IS_ANDROID && (
+      {(phase === "ready" || phase === "rolledback") && (
         <>
           <span>{phase === "ready" ? "Aktualizacja gotowa." : "Przywrócono poprzednią wersję."} Uruchom ponownie, aby ją zastosować.</span>
           <button className="small solid" onClick={() => void u.restart()}>Uruchom ponownie</button>

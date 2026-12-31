@@ -1,5 +1,5 @@
 import { rectZoom } from "./display";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ActIcon } from "./ActIcon";
 import { EMOJI, emojiImgHtml, emojiSrc, keyOfChar } from "./emoji";
 import { FONTS, isSafeHref, SIZES, sanitizeHtml } from "./sanitize";
@@ -21,6 +21,8 @@ interface Props {
   onChange: (html: string) => void;
   disabled?: boolean;
   apiRef?: { current: EditorApi | null };
+  /** Telefon: dodatkowe przyciski dolnego paska (załącznik, pisownia); formatowanie rozwija się przyciskiem „Aa”. */
+  phoneBar?: React.ReactNode;
 }
 
 const WORD_CH = "\\p{L}\\p{M}\\p{N}_'’";
@@ -31,7 +33,7 @@ const wordRe = (w: string) => new RegExp(`(?<![${WORD_CH}])${esc(w)}(?![${WORD_C
  * Prosty edytor tekstu sformatowanego (pogrubienie, kursywa, podkreślenie, listy, linki).
  * Wklejany tekst jest zawsze zwykłym tekstem, a upuszczanie plików/HTML jest blokowane.
  */
-export function RichEditor({ initialHtml, onChange, disabled, apiRef }: Props) {
+export function RichEditor({ initialHtml, onChange, disabled, apiRef, phoneBar }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const savedRange = useRef<Range | null>(null);
   const [linkOpen, setLinkOpen] = useState(false);
@@ -90,9 +92,13 @@ export function RichEditor({ initialHtml, onChange, disabled, apiRef }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const emit = () => onChange(ref.current?.innerHTML ?? "");
+  /** Podpowiedź „Napisz wiadomość…” widać tylko w pustym polu. */
+  const markBlank = () => { const el = ref.current; if (el && phoneBar) el.classList.toggle("blank", !(el.textContent ?? "").trim() && !el.querySelector("img, li, blockquote")); };
+  useEffect(markBlank);
+  const emit = () => { markBlank(); onChange(ref.current?.innerHTML ?? ""); };
 
-  useEffect(() => {
+  // Przed zwykłymi efektami: pasek pisowni bywa częścią edytora i od razu korzysta z tych operacji.
+  useLayoutEffect(() => {
     if (!apiRef) return;
     const textNodes = () => {
       const out: Text[] = [];
@@ -184,6 +190,7 @@ export function RichEditor({ initialHtml, onChange, disabled, apiRef }: Props) {
     emit();
   };
 
+  const [fmt, setFmt] = useState(false);
   const cmd = (name: string, value?: string) => {
     ref.current?.focus();
     document.execCommand(name, false, value);
@@ -246,8 +253,8 @@ export function RichEditor({ initialHtml, onChange, disabled, apiRef }: Props) {
   );
 
   return (
-    <div className="editor">
-      <div className="toolbar" role="toolbar" aria-label="Formatowanie">
+    <div className={"editor" + (phoneBar ? " phone-ed" : "")}>
+      {(!phoneBar || fmt) && <div className="toolbar" role="toolbar" aria-label="Formatowanie">
         {btn("B", "Pogrubienie", () => cmd("bold"), "b")}
         {btn("I", "Kursywa", () => cmd("italic"), "i")}
         {btn("U", "Podkreślenie", () => cmd("underline"), "u")}
@@ -267,12 +274,12 @@ export function RichEditor({ initialHtml, onChange, disabled, apiRef }: Props) {
         {btn(<ActIcon n="olist" />, "Lista numerowana", () => cmd("insertOrderedList"))}
         {btn(<ActIcon n="link" />, "Wstaw link", () => { rememberSelection(); setLinkOpen((v) => !v); })}
         {btn(<ActIcon n="eraser" />, "Usuń formatowanie zaznaczenia", () => cmd("removeFormat"))}
-        {btn(
+        {!phoneBar && btn(
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
             <circle cx="12" cy="12" r="9" /><path d="M8.5 14.5c1 1.4 2.2 2 3.5 2s2.5-.6 3.5-2" /><path d="M9 9.5v.5M15 9.5v.5" />
           </svg>,
           "Wstaw emotkę", () => { rememberSelection(); setEmojiOpen((v) => !v); })}
-      </div>
+      </div>}
       {emojiOpen && (
         <div className="emoji-pop" role="listbox" aria-label="Emotki">
           <p className="hint">Odbiorca zobaczy emotkę w swoim programie pocztowym.</p>
@@ -299,9 +306,18 @@ export function RichEditor({ initialHtml, onChange, disabled, apiRef }: Props) {
         </div>
       )}
       <div ref={ref} className="editable" contentEditable={!disabled} suppressContentEditableWarning
-        role="textbox" aria-multiline="true" aria-label="Treść wiadomości"
+        role="textbox" aria-multiline="true" data-placeholder={phoneBar ? "Napisz wiadomość…" : undefined} aria-label="Treść wiadomości"
         onInput={() => { emit(); requestAnimationFrame(drawMarks); }} onContextMenu={onContext} onBlur={rememberSelection} onPaste={onPaste} onDrop={(e) => e.preventDefault()} />
       <div ref={overlay} className="spell-overlay" aria-hidden="true" />
+      {phoneBar && (
+        <div className="ed-bar" role="toolbar" aria-label="Narzędzia wiadomości">
+          <button type="button" className={fmt ? "on" : ""} aria-pressed={fmt} aria-label="Formatowanie tekstu" onMouseDown={(e) => e.preventDefault()} onClick={() => { setEmojiOpen(false); setFmt((v) => !v); }}><b>Aa</b></button>
+          <button type="button" className={emojiOpen ? "on" : ""} aria-pressed={emojiOpen} aria-label="Wstaw emotkę" onMouseDown={(e) => e.preventDefault()} onClick={() => { rememberSelection(); setFmt(false); setEmojiOpen((v) => !v); }}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M8.5 14.5c1 1.4 2.2 2 3.5 2s2.5-.6 3.5-2M9 9.5v.5M15 9.5v.5" /></svg>
+          </button>
+          {phoneBar}
+        </div>
+      )}
     </div>
   );
 }

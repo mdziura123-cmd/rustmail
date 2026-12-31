@@ -2,7 +2,7 @@
 
 export type ThemeId =
   | "auto" | "light" | "dark" | "proton" | "proton-dark" | "blue" | "solarized-light" | "solarized-dark"
-  | "navy" | "navy-dark" | "graphite" | "graphite-dark" | "forest" | "burgundy";
+  | "energy" | "navy" | "navy-dark" | "graphite" | "graphite-dark" | "forest" | "burgundy";
 
 export type Mode = "light" | "dark";
 
@@ -10,6 +10,7 @@ export const THEMES: { id: ThemeId; label: string; mode: Mode | null }[] = [
   { id: "auto", label: "Systemowy (jasny/ciemny)", mode: null },
   { id: "light", label: "Jasny", mode: "light" },
   { id: "dark", label: "Ciemny", mode: "dark" },
+  { id: "energy", label: "Oszczędny – czysta czerń (mniej baterii)", mode: "dark" },
   { id: "proton", label: "Proton – fiolet i biel", mode: "light" },
   { id: "proton-dark", label: "Proton ciemny", mode: "dark" },
   { id: "blue", label: "Błękit i biel", mode: "light" },

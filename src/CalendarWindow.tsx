@@ -2,25 +2,10 @@ import { useEffect, useState } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
 import { api } from "./api";
 import { CalendarDialog, type CalPrefill } from "./Calendar";
+import { parseCalPrefill } from "./calPrefill";
 import { isThemeId, resolveTheme } from "./themes";
 import { bindAppLock, useAppLock } from "./appLock";
 import { LockScreen } from "./LockScreen";
-
-export function parseCalPrefill(raw: string | null): CalPrefill | null {
-  if (!raw) return null;
-  try {
-    const v: unknown = JSON.parse(raw);
-    if (!v || typeof v !== "object") return null;
-    const o = v as Record<string, unknown>;
-    if (typeof o.title !== "string" || typeof o.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(o.date)) return null;
-    return {
-      title: o.title.slice(0, 120),
-      notes: typeof o.notes === "string" ? o.notes.slice(0, 2000) : "",
-      date: o.date,
-      time: typeof o.time === "string" && /^\d{2}:\d{2}$/.test(o.time) ? o.time : undefined,
-    };
-  } catch { return null; }
-}
 
 /** Zawartość osobnego okna kalendarza (okno o etykiecie „calendar”). */
 export default function CalendarWindow() {

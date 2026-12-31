@@ -188,7 +188,7 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
   // Krótka animacja „wysłano” przed zamknięciem okna (pomijana przy ograniczeniu ruchu w systemie).
   const [sentAnim, setSentAnim] = useState(false);
   const celebrate = async () => {
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || getBusiness()) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || getBusiness() || document.documentElement.dataset.theme === "energy") return;
     setSentAnim(true);
     await new Promise((r) => window.setTimeout(r, 1150));
   };
@@ -365,6 +365,17 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
       )}
     </>
   );
+  const attList = atts.length > 0 && (
+    <ul className="att-list" aria-label="Załączniki">
+      {atts.map((a, i) => (
+        <li key={a.name + i}>
+          {a.name} · {fmtSize(a.size)}
+          <button className="linklike plain" disabled={sending}
+            title={`Usuń załącznik ${a.name}`} aria-label={`Usuń załącznik ${a.name}`} onClick={() => { setAtts((l) => l.filter((_, j) => j !== i)); markDirty(); }}><ActIcon n="trash" /></button>
+        </li>
+      ))}
+    </ul>
+  );
   const toggleSched = () => { setSchedOpen((o) => !o); if (!schedAt) setSchedAt(toLocalInput(addHours(new Date(), 1))); };
   const templateItems = () => {
     const list = loadTemplates();
@@ -380,12 +391,11 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
     <section className="compose" aria-label={MODE_TITLE[init.mode]}>
       <header className="compose-head">
         {IS_ANDROID && <button className="small" disabled={sending} data-back title="Zamknij" aria-label="Zamknij" onClick={() => void requestClose()}><ActIcon n="clear" /></button>}
-        <h2>{MODE_TITLE[init.mode]}</h2>
+        {!(IS_ANDROID && init.mode === "new") && <h2>{MODE_TITLE[init.mode]}</h2>}
         <span className="status-text" aria-live="polite">{status}</span>
         <span className="grow" />
         {IS_ANDROID ? (
           <>
-            <button className="small" disabled={sending} title="Dodaj załącznik" aria-label="Dodaj załącznik" onClick={() => fileRef.current?.click()}><ActIcon n="attach" /></button>
             <button className="small" disabled={sending} title="Więcej" aria-label="Więcej opcji wiadomości" onMouseDown={keepFocus} onClick={(e) => {
               const b = clientRect(e.currentTarget);
               const at = [Math.max(8, b.right - 240), b.bottom + 4] as const;
@@ -397,7 +407,7 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
                 { label: discardLabel, icon: "trash", danger: true, onClick: () => void discard() },
               ]);
             }}><ActIcon n="more" /></button>
-            <button className="small primary" disabled={sending} title={sending ? "Wysyłanie…" : "Wyślij"} aria-label={sending ? "Wysyłanie…" : "Wyślij"} aria-busy={sending} onMouseDown={keepFocus} onClick={send}><ActIcon n="send" /></button>
+            <button className="small primary" disabled={sending} title={sending ? "Wysyłanie…" : "Wyślij"} aria-label={sending ? "Wysyłanie…" : "Wyślij"} aria-busy={sending} onMouseDown={keepFocus} onClick={send}><ActIcon n="send" /><span>{sending ? "Wysyłam…" : "Wyślij"}</span></button>
           </>
         ) : (
           <>
@@ -427,7 +437,8 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
           </label>
         )}
         <label><span>Do</span>
-          <AddressInput label="Do" value={to} onChange={(v) => { setTo(v); markDirty(); }} placeholder="adres@example.com, drugi@example.com" disabled={sending} />
+          <AddressInput label="Do" value={to} onChange={(v) => { setTo(v); markDirty(); }} placeholder={IS_ANDROID ? "Adres e-mail" : "adres@example.com, drugi@example.com"} disabled={sending} />
+          {IS_ANDROID && !showCc && <button type="button" className="cc-btn" onClick={(e) => { e.preventDefault(); setShowCc(true); }}>DW</button>}
         </label>
         {showCc ? (
           <>
@@ -438,31 +449,28 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
               <AddressInput label="UDW" value={bcc} onChange={(v) => { setBcc(v); markDirty(); }} disabled={sending} />
             </label>
           </>
-        ) : (
+        ) : !IS_ANDROID && (
           <button className="linklike plain" title="Dodaj DW / UDW" aria-label="Dodaj DW / UDW" onClick={() => setShowCc(true)}><ActIcon n="plus" /></button>
         )}
-        <label><span>Temat</span>
-          <input value={subject} onChange={(e) => { setSubject(e.target.value); markDirty(); }} disabled={sending} />
+        <label className="f-subj"><span>Temat</span>
+          <input placeholder={IS_ANDROID ? "Temat" : undefined} value={subject} onChange={(e) => { setSubject(e.target.value); markDirty(); }} disabled={sending} />
         </label>
       </div>
 
       {init.note && <p className="note">{init.note}</p>}
       {(pgpSign || pgpEncrypt || pgpKey) && <PgpLine check={pgpCheck} sign={pgpSign} encrypt={pgpEncrypt} attach={pgpKey} />}
 
-      <RichEditor initialHtml={init.html} disabled={sending} apiRef={editorApi} onChange={(h) => { html.current = h; markDirty(); setSpellTick((t) => t + 1); }} />
-      <SpellBar getHtml={() => html.current} tick={spellTick} api={editorApi} />
+      {IS_ANDROID && attList}
+      <RichEditor phoneBar={IS_ANDROID ? (
+        <>
+          <button type="button" disabled={sending} aria-label="Dodaj załącznik" onClick={() => fileRef.current?.click()}><ActIcon n="attach" /></button>
+          <span className="grow" />
+          <SpellBar compact getHtml={() => html.current} tick={spellTick} api={editorApi} />
+        </>
+      ) : undefined} initialHtml={init.html} disabled={sending} apiRef={editorApi} onChange={(h) => { html.current = h; markDirty(); setSpellTick((t) => t + 1); }} />
+      {!IS_ANDROID && <SpellBar getHtml={() => html.current} tick={spellTick} api={editorApi} />}
 
-      {atts.length > 0 && (
-        <ul className="att-list" aria-label="Załączniki">
-          {atts.map((a, i) => (
-            <li key={a.name + i}>
-              {a.name} · {fmtSize(a.size)}
-              <button className="linklike plain" disabled={sending}
-                title={`Usuń załącznik ${a.name}`} aria-label={`Usuń załącznik ${a.name}`} onClick={() => { setAtts((l) => l.filter((_, j) => j !== i)); markDirty(); }}><ActIcon n="trash" /></button>
-            </li>
-          ))}
-        </ul>
-      )}
+      {!IS_ANDROID && attList}
 
       {!IS_ANDROID && notices}
 

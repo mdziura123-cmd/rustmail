@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { prio, usePrioLevels } from "./prio";
 import { gmailPrioKey, imapPrioKey, PRIOS, sortSearchResults } from "./prioSort";
-import { flagsFirst, useFlagsFirst } from "./listPrefs";
+import { flagsFirst, setFlagsFirst, useFlagsFirst } from "./listPrefs";
+import { PickBar, ReaderBar, ReplyBar, Sheet, SheetAct, SheetGroup } from "./Sheet";
+import { toggleViewTools } from "./readerPrefs";
 import { TitleSearch } from "./TitleSearch";
 import { useContextMenu, type MenuEntry } from "./ContextMenu";
 import { textMenuFor } from "./textMenu";
@@ -10,21 +12,16 @@ import { FlagsFirstToggle, PrioFlag, PrioMenu } from "./PrioUi";
 import { api, errText } from "./api";
 import { Attachments } from "./Attachments";
 import { AuthPanel } from "./AuthPanel";
-import { CacheDialog } from "./CacheDialog";
-import { SettingsDialog } from "./SettingsDialog";
 import { closeTopDialogOnEsc, ModalHead } from "./ModalHead";
 import { EmptyState, emptyFor, ListSkeleton } from "./Empty";
 import { AccountSwitcher } from "./AccountSwitcher";
-import { OutboxDialog } from "./OutboxDialog";
 import { dueOccurrence } from "./recur";
 import { findDate } from "./dateFind";
-import { WeatherDialog } from "./WeatherDialog";
 import { describe as describeWx, fmtTemp, useWeather } from "./weather";
 import { WxIcon } from "./WxIcon";
 import { ActIcon } from "./ActIcon";
 import { loadSound, playSound, saveSound, type SoundId } from "./sound";
 import { applyCustomKeys, commandFor, customKeys, isTypingTarget, shortcutHelp } from "./shortcuts";
-import { Compose } from "./Compose";
 import { MessageBody } from "./MessageBody";
 import { RiskBanner } from "./RiskBanner";
 import { MessageMeta } from "./MessageMeta";
@@ -36,11 +33,6 @@ import { trainImap } from "./imapTrain";
 import { LockScreen } from "./LockScreen";
 import { appLock, bindAppLock, getIdleMinutes, idleExpired, setIdleMinutes, useAppLock } from "./appLock";
 import { splitQuoted } from "./quoteTrim";
-import { SenderLists } from "./SenderLists";
-import { SignatureDialog } from "./SignatureDialog";
-import { SpamDialog } from "./SpamDialog";
-import { ImportDialog } from "./ImportDialog";
-import { ImapLogin } from "./ImapLogin";
 import { folderDisplay, ImapListPane, ImapReader, ImapSidebarNav, toView, useImapView } from "./ImapPanes";
 import { ReceiveButton } from "./ReceiveButton";
 import { buildForward, buildNew, buildReply, escapeHtml, replyTarget, type ComposeInit } from "./replyLogic";
@@ -57,8 +49,9 @@ import { repeat } from "./repeat";
 import { onAndroidBack } from "./androidBack";
 import { syncReminders } from "./androidReminders";
 import type { BgMode } from "./types";
-import { CalendarDialog, type CalPrefill } from "./Calendar";
-import { parseCalPrefill } from "./CalendarWindow";
+import type { CalPrefill } from "./Calendar";
+import { parseCalPrefill } from "./calPrefill";
+import { later, loadLater } from "./later";
 import type { Account, AppInfo, AuthStatus, ImapAccount, ImapActOut, ImapMsg, ImapRow, LabelInfo, OutboxItem, SchedItem, SnoozeItem, ThreadAction, ThreadDetail, ThreadSummary } from "./types";
 import { isThemeId, resolveTheme, type ThemeId } from "./themes";
 import Titlebar from "./Titlebar";
@@ -69,14 +62,28 @@ import { printReader } from "./printing";
 import { getBusiness, listText, clientRect, cssZoom } from "./display";
 import { Avatar } from "./Avatar";
 import { ContactCard } from "./ContactCard";
-import { CommandPalette, type Cmd } from "./CommandPalette";
+import type { Cmd } from "./CommandPalette";
 import { addSaved, getSaved, removeSaved } from "./savedSearches";
 import { QuickReply, quickHtml } from "./QuickReply";
 import { getThreadView, threadOf } from "./threads";
 import { dragSource, dropTarget, RowActions, swipeRow, usePullRefresh, type DragMail, type RowAct } from "./rowExtras";
 
+// Okna otwierane na żądanie: ich kod nie jest czytany przy starcie, tylko chwilę później, gdy nic się nie dzieje.
+const SettingsDialog = later(() => import("./SettingsDialog").then((m) => m.SettingsDialog));
+const CacheDialog = later(() => import("./CacheDialog").then((m) => m.CacheDialog));
+const SignatureDialog = later(() => import("./SignatureDialog").then((m) => m.SignatureDialog));
+const SenderLists = later(() => import("./SenderLists").then((m) => m.SenderLists));
+const SpamDialog = later(() => import("./SpamDialog").then((m) => m.SpamDialog));
+const ImportDialog = later(() => import("./ImportDialog").then((m) => m.ImportDialog));
+const OutboxDialog = later(() => import("./OutboxDialog").then((m) => m.OutboxDialog));
+const WeatherDialog = later(() => import("./WeatherDialog").then((m) => m.WeatherDialog));
+const CommandPalette = later(() => import("./CommandPalette").then((m) => m.CommandPalette));
+const ImapLogin = later(() => import("./ImapLogin").then((m) => m.ImapLogin));
+const Compose = later(() => import("./Compose").then((m) => m.Compose));
+const CalendarDialog = later(() => import("./Calendar").then((m) => m.CalendarDialog));
+
 type Theme = ThemeId;
-const LS = { theme: "rm.theme", left: "rm.left", mid: "rm.mid", auto: "rm.autoupdate", notify: "rm.notify", content: "rm.notifycontent", view: "rm.view", keys: "rm.keys", active: "rm.activeonly", bg: "rm.background", bgMode: "rm.bgmode" };
+const LS = { theme: "rm.theme", left: "rm.left", mid: "rm.mid", auto: "rm.autocheck", notify: "rm.notify", content: "rm.notifycontent", view: "rm.view", keys: "rm.keys", active: "rm.activeonly", bg: "rm.background", bgMode: "rm.bgmode" };
 try { applyCustomKeys(JSON.parse(localStorage.getItem("rm.keys") ?? "null")); } catch { /* zapisane skróty są nieczytelne – zostają domyślne */ }
 const STAR = "M12 3l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.8 6.1 21l1.2-6.5L2.5 9.9 9.1 9z";
 
@@ -157,7 +164,7 @@ export default function App() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const [autoUpdate, setAutoUpdate] = useState(() => load(LS.auto, "1") === "1");
+  const [autoUpdate, setAutoUpdate] = useState(() => load(LS.auto, "0") === "1");
   const [compose, setCompose] = useState<ComposeState | null>(null);
   const [signature, setSignature] = useState("");
   const [signatures, setSignatures] = useState<Record<string, string>>({});
@@ -184,8 +191,10 @@ export default function App() {
   const wx = useWeather();
   /** Android ma jedno okno: kalendarz otwiera się na całym ekranie w aplikacji, a nie w osobnym oknie. */
   const [phoneCal, setPhoneCal] = useState<{ prefill: CalPrefill | null; gen: number } | null>(null);
+  const [calHidden, setCalHidden] = useState(false);
   const openCal = (prefill?: string) => {
     if (IS_ANDROID) {
+      setCalHidden(false);
       setPhoneCal((c) => ({ prefill: parseCalPrefill(prefill ?? null), gen: (c?.gen ?? 0) + 1 }));
       return;
     }
@@ -296,6 +305,7 @@ export default function App() {
   const toastTimer = useRef<number | undefined>(undefined);
   const composeKey = useRef(0);
   const updater = useUpdater(autoUpdate);
+  useEffect(() => { const t = window.setTimeout(loadLater, startDelay(6000)); return () => window.clearTimeout(t); }, []);
   const left = useResizer(LS.left, 240, 180, 360);
   const mid = useResizer(LS.mid, 360, 260, 560);
   // Układ zależny od szerokości okna:
@@ -1706,13 +1716,45 @@ export default function App() {
   const newMessage = () => { const from = imapAccount ? "imap:" + imapAccount : "gmail"; startCompose(buildNew(sigFor(from)), from); };
   const canCompose = imapAccount ? true : Boolean(email) && !needsReauth;
   const waiting = email || imapAccount ? outbox.length + scheduled.length + snoozed.length : 0;
-  const statusBar = !phone || updater.phase !== "idle" || waiting > 0;
+  const statusBar = !phone || (waiting > 0 && !paneReader);
   const switcher = email || hasImap ? (
     <AccountSwitcher gmail={accounts.length ? accounts : email ? [{ email, active: true }] : []} imap={imapAccs} view={view}
       label={imapAccount ?? email ?? "RustMail"} busy={signingIn}
       onGmail={(a) => { changeView("gmail"); if (a !== email) void switchAccount(a); }}
       onImap={(a) => changeView("imap:" + a)} />
   ) : null;
+
+  /** Telefon: panel „Więcej” otwartej wiadomości Gmaila. */
+  const [sheet, setSheet] = useState(false);
+  useEffect(() => { setSheet(false); toggleViewTools(false); }, [openId]);
+  const senderSpamDone = (n: number) => {
+    setSheet(false);
+    if (detail) setThreads((prev) => prev.filter((x) => x.id !== detail.id));
+    setOpenId(null); setDetail(null);
+    showToast(n > 0 ? `Przeniesiono do Spamu: ${n}. Nadawca zablokowany.` : "Nadawca zablokowany.");
+    reloadRef.current();
+  };
+
+  // Telefon: dolny pasek zostaje na ekranie także w kalendarzu i ustawieniach. Zaczęte, niezapisane wydarzenie
+  // nie ginie przy przechodzeniu między działami – kalendarz jest wtedy tylko schowany.
+  const leaveCal = () => { if (document.querySelector(".cal-form")) setCalHidden(true); else setPhoneCal(null); };
+  const section = settingsOpen ? "set" : phoneCal && !calHidden ? "cal" : "mail";
+  const goMail = () => { setSettingsOpen(false); leaveCal(); setDrawer(false); };
+  const goCal = () => { setSettingsOpen(false); setCalHidden(false); if (!phoneCal) openCal(); };
+  const goSettings = () => { leaveCal(); setSettingsOpen(true); };
+  // Przy otwartej klawiaturze dolny pasek znika, żeby nie zabierać miejsca.
+  useEffect(() => {
+    if (!phone) return;
+    let full = window.innerHeight;
+    let width = window.innerWidth;
+    const h = () => {
+      if (window.innerWidth !== width) { width = window.innerWidth; full = 0; }
+      full = Math.max(full, window.innerHeight);
+      document.documentElement.classList.toggle("kb", window.innerHeight < full * 0.78);
+    };
+    window.addEventListener("resize", h);
+    return () => { window.removeEventListener("resize", h); document.documentElement.classList.remove("kb"); };
+  }, [phone]);
 
   // Przycisk / gest „Wstecz” telefonu: zamyka to, co jest na wierzchu, a z listy chowa aplikację.
   const backRef = useRef<() => boolean>(() => false);
@@ -1738,6 +1780,34 @@ export default function App() {
     </button>
   ) : null;
 
+  const rail = (
+    <nav className="rail" aria-label="Moduły">
+      <button className={"rail-btn" + (!phone || section === "mail" ? " active" : "")} aria-current={!phone || section === "mail" ? "page" : undefined} title="Poczta" aria-label="Poczta" onClick={phone ? goMail : undefined}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3 7l9 6 9-6" /></svg>
+        <span>Poczta</span>
+      </button>
+      <button className={"rail-btn" + (phone && section === "cal" ? " active" : "")} aria-current={phone && section === "cal" ? "page" : undefined} title="Kalendarz (osobne okno)" aria-label="Kalendarz"
+        onClick={() => (phone ? goCal() : openCal())}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2" /><path d="M16 2v4M8 2v4M3 10h18" /></svg>
+        <span>Kalendarz</span>
+      </button>
+      <span className="rail-grow" />
+      {wx.pref && (
+        <button className="rail-btn wx" onClick={() => setWxOpen(true)}
+          title={wx.data ? `${wx.pref.name}: ${describeWx(wx.data.code, wx.data.isDay).text}` : wx.pref.name}
+          aria-label={"Pogoda: " + (wx.data ? `${wx.pref.name}, ${describeWx(wx.data.code, wx.data.isDay).text}, ${fmtTemp(wx.data.temp)}C` : wx.pref.name)}>
+          {wx.data ? <WxIcon code={wx.data.code} isDay={wx.data.isDay} /> : <span>…</span>}
+          {wx.data && <span>{fmtTemp(wx.data.temp)}C</span>}
+        </button>
+      )}
+      <button className={"rail-btn" + (phone && section === "set" ? " active" : "")} aria-current={phone && section === "set" ? "page" : undefined} title="Ustawienia" aria-label="Ustawienia" onClick={() => (phone ? goSettings() : setSettingsOpen(true))}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1" /></svg>
+        <span>Ustawienia</span>
+      </button>
+      {!phone && switcher && <div className="rail-acc">{switcher}</div>}
+    </nav>
+  );
+
   return (
     <div className="app">
       {gm.menu}
@@ -1755,31 +1825,7 @@ export default function App() {
           : sideCompact ? `60px 64px ${midW}px 6px minmax(0, 1fr)`
           : `60px ${left.width}px 6px ${midW}px 6px minmax(0, 1fr)` }}>
         {drawer && <div className="drawer-back" onClick={() => setDrawer(false)} aria-hidden="true" />}
-        <nav className="rail" aria-label="Moduły">
-          <button className="rail-btn active" aria-current="page" title="Poczta" aria-label="Poczta">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M3 7l9 6 9-6" /></svg>
-            <span>Poczta</span>
-          </button>
-          <button className="rail-btn" title="Kalendarz (osobne okno)" aria-label="Kalendarz"
-            onClick={() => openCal()}>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="17" rx="2" /><path d="M16 2v4M8 2v4M3 10h18" /></svg>
-            <span>Kalendarz</span>
-          </button>
-          <span className="rail-grow" />
-          {wx.pref && (
-            <button className="rail-btn wx" onClick={() => setWxOpen(true)}
-              title={wx.data ? `${wx.pref.name}: ${describeWx(wx.data.code, wx.data.isDay).text}` : wx.pref.name}
-              aria-label={"Pogoda: " + (wx.data ? `${wx.pref.name}, ${describeWx(wx.data.code, wx.data.isDay).text}, ${fmtTemp(wx.data.temp)}C` : wx.pref.name)}>
-              {wx.data ? <WxIcon code={wx.data.code} isDay={wx.data.isDay} /> : <span>…</span>}
-              {wx.data && <span>{fmtTemp(wx.data.temp)}C</span>}
-            </button>
-          )}
-          <button className="rail-btn" title="Ustawienia" aria-label="Ustawienia" onClick={() => setSettingsOpen(true)}>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1" /></svg>
-            <span>Ustawienia</span>
-          </button>
-          {!phone && switcher && <div className="rail-acc">{switcher}</div>}
-        </nav>
+        {!phone && rail}
         <aside className={"sidebar" + (drawer ? " drawer" : "")} aria-label="Foldery"
           onClick={(e) => { if (drawer && (e.target as HTMLElement).closest(".folder, .compose-btn")) setDrawer(false); }}>
           <div className="brand">
@@ -1838,6 +1884,12 @@ export default function App() {
             {savedNav}
           </nav>
           <div className="spacer" />
+          {phone && (
+            <button className="side-upd" onClick={() => { setDrawer(false); void updater.check(true); }}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" /></svg>
+              <span>Sprawdź aktualizacje<small>{info ? `${info.name} ${info.version}` : "RustMail"}</small></span>
+            </button>
+          )}
         </aside>
 
         <div className="handle handle-left" onPointerDown={left.onPointerDown} role="separator" aria-orientation="vertical" />
@@ -1846,10 +1898,10 @@ export default function App() {
           <>
             <ImapListPane imap={imap} role={imapRole} openUid={imapUid} selected={imapSel} onRowClick={imapRowClick}
               onSelectAll={() => setImapSel(new Set(imap.rows.map((r) => r.uid)))} onClear={() => setImapSel(new Set())}
-              onBulk={(a) => void imapBulk(a)} rowMenu={imapRowMenu} menuButton={phone ? null : menuBtn}
+              onBulk={(a) => void imapBulk(a)} rowMenu={imapRowMenu} menuButton={phone ? null : menuBtn} phone={phone}
               rowActs={imapActs} rowSwipe={imapSwipe} rowDrag={imapDrag} onPullRefresh={() => void imap.refresh()} saveSearch={saveSearchBtn} />
             <div className="handle" onPointerDown={mid.onPointerDown} role="separator" aria-orientation="vertical" />
-            {compose ? <main className="reader" aria-label="Nowa wiadomość">{composeNode}</main> : <ImapReader backButton={backBtn(() => setImapUid(null))} thread={getThreadView() ? threadOf(imap.rows, imapUid) : undefined}
+            {compose ? <main className="reader" aria-label="Nowa wiadomość">{composeNode}</main> : <ImapReader backButton={backBtn(() => setImapUid(null))} onBack={phone ? () => setImapUid(null) : undefined} thread={getThreadView() ? threadOf(imap.rows, imapUid) : undefined}
               onOpenUid={(u) => { setImapSel(new Set()); setImapUid(u); }} account={imapAccount} folder={imap.folder} role={imapRole} uid={imapUid} keys={imapSel.size === 0} pending={imapPending} onPendingDone={() => setImapPending(null)}
               onCompose={(k, m) => composeFromImap(imapAccount, k, m)}
               onSearchFrom={(a) => searchFor(`od:"${a}"`)}
@@ -1869,9 +1921,18 @@ export default function App() {
             {!phone && menuBtn}
             <h2>{searchTerm ? `Wyniki: „${searchTerm}”` : folderLabel}</h2>
             {saveSearchBtn}
-            {email && <FlagsFirstToggle />}
+            {email && !phone && <FlagsFirstToggle />}
             {email && (
               <ReceiveButton busy={loadingList} onClick={() => void loadList(folder, null, false)} />
+            )}
+            {email && phone && (
+              <button className="icon-btn" aria-label="Opcje listy" aria-haspopup="menu" onClick={(e) => {
+                const r = clientRect(e.currentTarget);
+                gm.show(r.right - 260, r.bottom + 4, [
+                  { label: "Flagi na górze listy", icon: "flag", checked: flagsFirst(), onClick: () => setFlagsFirst(!flagsFirst()) },
+                  { label: "Zaznacz wszystkie", icon: "selectAll", disabled: threads.length === 0, onClick: () => setSelected(new Set(threads.map((t) => t.id))) },
+                ]);
+              }}><ActIcon n="more" /></button>
             )}
           </header>
           {email && listOffline && (
@@ -1900,7 +1961,21 @@ export default function App() {
                   ? <EmptyState icon="spam" title="Brak podejrzanych wiadomości" text="Wśród ostatnich 100 wątków skrzynki odbiorczej nie znaleziono wiadomości z ostrzeżeniem." />
                   : <EmptyState {...emptyFor(folder, searchTerm !== null)} />
               )}
-              {selected.size > 0 && (
+              {selected.size > 0 && phone && (
+                <PickBar count={selected.size} onClear={() => setSelected(new Set())} onMore={(e) => {
+                  const r = clientRect(e.currentTarget);
+                  gm.show(r.right - 260, r.bottom + 4, [
+                    { label: "Oznacz jako nieprzeczytane", icon: "unread", disabled: needsReauth, onClick: () => void bulkRun("unread") },
+                    { label: folder === "spam" ? "To nie spam" : "Oznacz jako spam", icon: folder === "spam" ? "notspam" : "spam", disabled: needsReauth, onClick: () => void bulkRun(folder === "spam" ? "notspam" : "spam") },
+                    { label: "Zaznacz wszystkie", icon: "selectAll", onClick: () => setSelected(new Set(threads.map((t) => t.id))) },
+                  ]);
+                }}>
+                  {folder !== "archive" && folder !== "trash" && folder !== "spam" && <button aria-label="Archiwizuj zaznaczone" disabled={needsReauth} onClick={() => void bulkRun("archive")}><ActIcon n="archive" /></button>}
+                  <button aria-label={folder === "trash" ? "Przywróć zaznaczone z kosza" : "Usuń zaznaczone"} disabled={needsReauth} onClick={() => void bulkRun(folder === "trash" ? "untrash" : "trash")}><ActIcon n={folder === "trash" ? "restore" : "trash"} /></button>
+                  <button aria-label="Oznacz zaznaczone jako przeczytane" disabled={needsReauth} onClick={() => void bulkRun("read")}><ActIcon n="read" /></button>
+                </PickBar>
+              )}
+              {selected.size > 0 && !phone && (
                 <div className="bulkbar" role="toolbar" aria-label="Akcje na zaznaczonych">
                   <strong>Zaznaczono: {selected.size}</strong>
                   <button className="small" title="Zaznacz wszystkie na liście (Ctrl+A)" aria-label="Zaznacz wszystkie na liście (Ctrl+A)" onClick={() => setSelected(new Set(threads.map((t) => t.id)))}><ActIcon n="selectAll"/></button>
@@ -1965,7 +2040,20 @@ export default function App() {
         <div className="handle" onPointerDown={mid.onPointerDown} role="separator" aria-orientation="vertical" />
 
         <main className="reader" aria-label="Konwersacja">
-          {email && !compose && openId && backBtn(() => { setOpenId(null); setDetail(null); })}
+          {email && !compose && openId && (phone ? (
+            <ReaderBar onBack={() => { setOpenId(null); setDetail(null); }}>
+              {detail && (
+                <>
+                  {detail.inInbox && <button aria-label="Archiwizuj" disabled={needsReauth} onClick={() => void runAction("archive")}><ActIcon n="archive" /></button>}
+                  {detail.inTrash
+                    ? <button aria-label="Przywróć z kosza" disabled={needsReauth} onClick={() => void runAction("untrash")}><ActIcon n="restore" /></button>
+                    : <button aria-label="Usuń" disabled={needsReauth} onClick={() => void runAction("trash")}><ActIcon n="trash" /></button>}
+                  <button aria-label={detail.unread ? "Oznacz jako przeczytaną" : "Oznacz jako nieprzeczytaną"} disabled={needsReauth} onClick={() => void runAction(detail.unread ? "read" : "unread")}><ActIcon n={detail.unread ? "read" : "unread"} /></button>
+                  <button aria-label="Więcej akcji" aria-haspopup="dialog" onClick={() => setSheet(true)}><ActIcon n="more" /></button>
+                </>
+              )}
+            </ReaderBar>
+          ) : backBtn(() => { setOpenId(null); setDetail(null); }))}
           {email && needsReauth && (
             <div className="banner warn" role="alert">
               <span>Aby wysyłać wiadomości i zarządzać pocztą, zaloguj się ponownie i zaakceptuj dostęp do poczty.</span>
@@ -2004,7 +2092,7 @@ export default function App() {
             <>
               <header className="reader-head with-cmdbar">
                 <h2>{detail.subject}</h2>
-                <div className="tools actions cmdbar" role="toolbar" aria-label="Akcje na konwersacji">
+                {!phone && <div className="tools actions cmdbar" role="toolbar" aria-label="Akcje na konwersacji">
                   <div className="tgroup" role="group" aria-label="Odpowiedź">
                     <button title="Odpowiedz nadawcy (r)" aria-label="Odpowiedz nadawcy (r)" className="primary" disabled={needsReauth} onClick={() => reply(false)}><ActIcon n="reply"/></button>
                     <button title="Odpowiedz wszystkim (a)" aria-label="Odpowiedz wszystkim (a)" disabled={needsReauth} onClick={() => reply(true)}><ActIcon n="replyAll"/></button>
@@ -2025,12 +2113,7 @@ export default function App() {
                       const t = replyTarget(detail.messages);
                       return t && !t.mine && email && !needsReauth ? (
                         <SenderSpamButton kind="gmail" account={email} email={t.fromEmail.toLowerCase()} onError={showToast}
-                          onDone={(n) => {
-                            setThreads((prev) => prev.filter((x) => x.id !== detail.id));
-                            setOpenId(null); setDetail(null);
-                            showToast(n > 0 ? `Przeniesiono do Spamu: ${n}. Nadawca zablokowany.` : "Nadawca zablokowany.");
-                            reloadRef.current();
-                          }} />
+                          onDone={senderSpamDone} />
                       ) : null;
                     })()}
                   </div>
@@ -2075,7 +2158,7 @@ export default function App() {
                         gm.show(Math.max(8, r.right - 240), r.bottom + 4, items);
                       }}><ActIcon n="more"/></button>
                   </div>
-                </div>
+                </div>}
               </header>
               <RiskBanner messages={detail.messages} dismissed={detail.dismissed} onSafe={(s) => void setSafe(s)} />
               <div className="thread">
@@ -2109,7 +2192,7 @@ export default function App() {
                 })}
                 {(() => {
                   const last = [...detail.messages].reverse().find((m) => !m.mine) ?? detail.messages[detail.messages.length - 1];
-                  if (!last) return null;
+                  if (!last || phone) return null;
                   return (
                     <QuickReply key={detail.id} to={last.mine ? "" : last.from} disabled={needsReauth}
                       canAll={detail.messages.some((m) => (m.cc ?? "").trim() !== "" || (m.to ?? "").includes(","))}
@@ -2117,6 +2200,54 @@ export default function App() {
                   );
                 })()}
               </div>
+              {phone && <ReplyBar disabled={needsReauth} onReply={() => reply(false)} onForward={forward}
+                onAll={detail.messages.some((m) => (m.cc ?? "").trim() !== "" || (m.to ?? "").includes(",")) ? () => reply(true) : undefined} />}
+              {phone && sheet && (() => {
+                const t = replyTarget(detail.messages);
+                return (
+                  <Sheet title="Więcej akcji" onClose={() => setSheet(false)}>
+                    <SheetGroup title="Oznacz">
+                      <button disabled={needsReauth} onClick={() => void runAction(detail.starred ? "unstar" : "star")}><ActIcon n="star" filled={detail.starred} /></button>
+                      <PrioMenu itemKey={gmailPrioKey(email, detail.id)} onError={showToast} />
+                      <MuteButton kind="g" account={email} item={detail.id} onToast={showToast} />
+                      {detail.inInbox && <SheetAct icon="clock" label="Odłóż" disabled={needsReauth} onClick={(e) => {
+                        const r = clientRect(e.currentTarget);
+                        gm.show(r.left, r.bottom - 220, snoozePresets().map((sp) => ({ label: "Odłóż: " + sp.label, icon: "clock" as const, onClick: () => void snoozeThreads([detail.id], sp.ms) })));
+                      }} />}
+                    </SheetGroup>
+                    {stats.labels.length > 0 && (
+                      <SheetGroup title="Etykiety">
+                        <div className="sheet-labels">
+                          {stats.labels.map((l) => (
+                            <label key={l.id} className="check">
+                              <input type="checkbox" disabled={needsReauth || Boolean(detail.offline)} checked={(detail.labels ?? []).includes(l.id)}
+                                onChange={(e) => void toggleLabel(l.id, e.target.checked)} />
+                              {l.name}
+                            </label>
+                          ))}
+                        </div>
+                      </SheetGroup>
+                    )}
+                    <SheetGroup title="Przenieś">
+                      {!detail.inInbox && !detail.inTrash && !detail.inSpam && <SheetAct icon="inbox" label="Do odebranych" disabled={needsReauth} onClick={() => void runAction("unarchive")} />}
+                      {detail.inSpam
+                        ? <SheetAct icon="notspam" label="To nie spam" disabled={needsReauth} onClick={() => void runAction("notspam")} />
+                        : <SheetAct icon="spam" label="Spam" disabled={needsReauth} onClick={() => void runAction("spam")} />}
+                      {t && !t.mine && !needsReauth && (
+                        <span data-keep="" className="sheet-keep"><SenderSpamButton kind="gmail" account={email} email={t.fromEmail.toLowerCase()} onError={showToast} onDone={senderSpamDone} /></span>
+                      )}
+                    </SheetGroup>
+                    <SheetGroup title="Inne">
+                      <SheetAct icon="calendar" label="Do kalendarza" onClick={() => calFromMail(detail.subject, dropMarkers(detail.messages[detail.messages.length - 1]?.body ?? ""))} />
+                      {t && !t.mine && <SheetAct icon="user" label="Nadawca" onClick={() => setSenderDlg({ email: t.fromEmail })} />}
+                      {detail.messages.length > 1 && (collapsed.size > 0
+                        ? <SheetAct icon="expand" label="Rozwiń wątek" onClick={() => setCollapsed(new Set())} />
+                        : <SheetAct icon="collapse" label="Zwiń wątek" onClick={() => setCollapsed(new Set(detail.messages.map((m) => m.id)))} />)}
+                      <SheetAct icon="gear" label="Widok i tekst" onClick={() => toggleViewTools()} />
+                    </SheetGroup>
+                  </Sheet>
+                );
+              })()}
             </>
           ) : null}
         </main>
@@ -2129,7 +2260,8 @@ export default function App() {
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM14 6l4 4" /></svg>
         </button>
       )}
-      {statusBar && <StatusBar info={info} u={updater} outboxCount={waiting} onOutbox={() => setOutboxOpen(true)} />}
+      {statusBar && <StatusBar info={info} u={updater} outboxCount={waiting} onOutbox={() => setOutboxOpen(true)} wide={!phone} />}
+      {phone && (!paneReader || section !== "mail") && rail}
 
       {toast && (
         <div className="toast" role="status" key={toast.key}>
@@ -2189,7 +2321,7 @@ export default function App() {
           onDelete={async (id) => { try { await outboxOps(imapAccount).del(id); } catch (e) { showToast(errText(e)); } await flushQueue(false); }} />
       )}
       {settingsOpen && (
-        <SettingsDialog bgMode={bgMode} onBgMode={(m) => { setBgMode(m); save(LS.bgMode, m); }} version={info?.version} notify={notifyOn} content={notifyContent} background={background} onBackground={(on) => { setBackground(on); save(LS.bg, on ? "1" : "0"); }} gmail={accounts.length ? accounts : email ? [{ email, active: true }] : []} imap={imapAccs} busy={signingIn}
+        <SettingsDialog phone={phone} bgMode={bgMode} onBgMode={(m) => { setBgMode(m); save(LS.bgMode, m); }} version={info?.version} notify={notifyOn} content={notifyContent} background={background} onBackground={(on) => { setBackground(on); save(LS.bg, on ? "1" : "0"); }} gmail={accounts.length ? accounts : email ? [{ email, active: true }] : []} imap={imapAccs} busy={signingIn}
           activeOnly={activeOnly} onActiveOnly={(on) => { setActiveOnly(on); save(LS.active, on ? "1" : "0"); }}
           onSignOut={() => { setSettingsOpen(false); void signOut(); }} onSignOutImap={(a) => { setSettingsOpen(false); void signOutImap(a); }}
           autoUpdate={autoUpdate} onAutoUpdate={toggleAuto} hasPrevious={!!updater.state?.hasPrevious}
@@ -2215,8 +2347,8 @@ export default function App() {
             showToast("Podpis zapisany.");
           }} />
       )}
-      {phoneCal && <CalendarDialog key={phoneCal.gen} prefill={phoneCal.prefill} onClose={() => setPhoneCal(null)} />}
-      <UpdateDialog u={updater} />
+      {phoneCal && <div hidden={calHidden}><CalendarDialog key={phoneCal.gen} page={phone} prefill={phoneCal.prefill} onClose={() => setPhoneCal(null)} /></div>}
+      <UpdateDialog u={updater} phone={phone} />
       {locked && <LockScreen />}
     </div>
   );

@@ -2,6 +2,8 @@ import { onBackButtonPress } from "@tauri-apps/api/app";
 import { api } from "./api";
 import { IS_ANDROID } from "./platform";
 
+/** Otwarte okna, od najniższego (schowane – np. kalendarz z zaczętym wydarzeniem – się nie liczą). */
+const openBacks = () => [...document.querySelectorAll(".modal-back")].filter((e) => e.getClientRects().length > 0);
 /** Warstwy zamykane klawiszem Esc – „Wstecz” telefonu zamyka je tak samo. */
 const LAYERS = ".ctx-menu, .spell-menu, .cc-pop, .tb-search-pop, .acc-pop";
 
@@ -16,13 +18,13 @@ export function closeTopLayer(): boolean {
   if (pop) { escape(pop); return true; }
   const menu = document.querySelector("details[open].prio-menu, details[open].label-menu");
   if (menu) { menu.removeAttribute("open"); return true; }
-  const backs = document.querySelectorAll(".modal-back");
+  const backs = openBacks();
   const top = backs[backs.length - 1];
   if (top) {
     if (!escape(top.firstElementChild ?? top)) {
       // Okno bez obsługi Esc: ten sam skutek co stuknięcie krzyżyka.
       window.setTimeout(() => {
-        const now = document.querySelectorAll(".modal-back");
+        const now = openBacks();
         if (now[now.length - 1] === top) top.querySelector<HTMLButtonElement>(".modal-x:not(:disabled)")?.click();
       }, 50);
     }

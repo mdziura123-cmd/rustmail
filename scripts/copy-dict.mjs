@@ -1,7 +1,10 @@
+// Kopiuje do public: obrazki emotek (assets/emo) i słowniki.
 // Kopiuje słowniki Hunspell (polski, angielski) z pakietów npm do public/dict, skąd trafiają do aplikacji.
 // Brak słownika nie przerywa budowania – sprawdzanie pisowni po prostu będzie wyłączone.
 import fs from "node:fs";
 import path from "node:path";
+
+fs.cpSync(path.resolve("assets", "emo"), path.resolve("public", "emo"), { recursive: true });
 
 const out = path.resolve("public", "dict");
 fs.mkdirSync(out, { recursive: true });

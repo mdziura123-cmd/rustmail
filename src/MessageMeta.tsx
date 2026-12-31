@@ -49,7 +49,7 @@ export function MessageMeta({ m, loadSource, onMail, verifier = "gmail" }: Props
         {m.unsubscribe && (
           <button className="linklike plain" onClick={() => setUnsub(m.unsubscribe ?? null)}>Wypisz się</button>
         )}
-        <button className="linklike plain" onClick={() => setSource(true)}>Źródło</button>
+        <button className="linklike plain meta-src" onClick={() => setSource(true)}>Źródło</button>
       </span>
       {unsub && (
         <UnsubDialog u={unsub} from={m.fromEmail} onClose={() => setUnsub(null)}

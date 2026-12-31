@@ -79,3 +79,18 @@
   --sel: #efdfe2; --sent: #f2e5e8; --recv: #ffffff; --warn: #8a5a00;
   --shadow: 0 0 0 1px var(--line); --backdrop: #d8cccf; color-scheme: light;
 }
+/* Oszczędny: na ekranach OLED/AMOLED czarny piksel nie świeci. Tła są czysto czarne, tekst nie jest w pełni biały,
+   akcent jest zielony (niebieskie subpiksele pobierają najwięcej), a animacje i przejścia są wyłączone. */
+:root[data-theme="energy"] {
+  --bg: #000000; --panel: #000000; --panel-2: #000000; --line: #242624;
+  --ink: #cfd3cf; --muted: #8b918b; --accent: #6fae7c; --accent-ink: #000000;
+  --sel: #10180f; --sent: #0c120c; --recv: #000000; --warn: #c79a3f;
+  --shadow: 0 0 0 1px var(--line); --backdrop: #000000; color-scheme: dark;
+}
+:root[data-theme="energy"] *, :root[data-theme="energy"] *::before, :root[data-theme="energy"] *::after {
+  animation: none !important; transition: none !important; scroll-behavior: auto !important;
+}
+:root[data-theme="energy"] :is(.row-av, .av, .mail-html img) { filter: brightness(.75); }
+/* Treść maili zawsze na czarnym tle (chyba że wybrano „Oryginalne kolory”). */
+:root[data-theme="energy"].mail-dark-on .mail-html:not(.orig) { background: #ffffff; color: #1a1a1a; }
+:root[data-theme="energy"] .fab { box-shadow: none; }

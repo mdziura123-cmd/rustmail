@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, errText } from "./api";
+import { IS_ANDROID } from "./platform";
+import { repeat } from "./repeat";
 import type { UpdateInfo, UpdateState } from "./types";
 
 export type Phase =
@@ -60,7 +62,11 @@ export function useUpdater(autoCheck: boolean) {
     try {
       const i = await api.checkUpdate();
       setInfo(i);
-      if (i.available) set(manual || dismissed.current !== i.latest ? "available" : "idle");
+      if (i.available) {
+        set(manual || dismissed.current !== i.latest ? "available" : "idle");
+        // Ręczne sprawdzenie od razu pokazuje okno z opisem nowej wersji.
+        if (manual) setAsking(true);
+      }
       else set(manual ? "uptodate" : "idle");
     } catch (e) {
       if (manual) { setError(errText(e)); set("error"); } else set("idle");
@@ -89,7 +95,8 @@ export function useUpdater(autoCheck: boolean) {
 
   // „Masz najnowszą wersję” znika samo.
   useEffect(() => {
-    if (phase !== "uptodate") return;
+    // Na telefonie wynik pokazuje okno, które zamyka się samodzielnie.
+    if (phase !== "uptodate" || IS_ANDROID) return;
     const t = setTimeout(() => { if (phaseRef.current === "uptodate") set("idle"); }, 6000);
     return () => clearTimeout(t);
   }, [phase, set]);
@@ -97,8 +104,8 @@ export function useUpdater(autoCheck: boolean) {
   useEffect(() => {
     if (!autoCheck) return;
     const first = setTimeout(() => { void check(false); }, 8000);
-    const every = setInterval(() => { void check(false); }, 6 * 3600 * 1000);
-    return () => { clearTimeout(first); clearInterval(every); };
+    const stop = repeat(() => { void check(false); }, 24 * 3600 * 1000);
+    return () => { clearTimeout(first); stop(); };
   }, [autoCheck, check]);
 
   const install = useCallback(async () => {
@@ -154,7 +161,7 @@ export function useUpdater(autoCheck: boolean) {
 
   const visible = phase !== "idle" && (phase !== "checking" || manualRef.current);
   return {
-    phase, info, error, state, progress, visible, check, install, rollback, restart, dismiss,
+    phase, info, error, state, progress, visible, manual: manualRef.current, check, install, rollback, restart, dismiss,
     stage, asking, ask: () => setAsking(true), cancelAsk: () => setAsking(false), installFailed, restarting, later, readyHidden,
   };
 }

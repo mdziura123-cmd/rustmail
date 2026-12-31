@@ -35,3 +35,9 @@ export function apply() {
   r.style.setProperty("--reader-scale", String(getReaderScale()));
   r.classList.toggle("mail-dark-on", getMailDark());
 }
+
+/** Telefon: narzędzia widoku (zwykły tekst, oryginalne kolory, rozmiar tekstu, źródło) pokazują się na żądanie. */
+export function toggleViewTools(on?: boolean) {
+  const shown = document.documentElement.classList.toggle("view-tools", on);
+  if (shown) document.querySelector(".reader .thread")?.scrollIntoView({ block: "start" });
+}
