@@ -15,9 +15,9 @@ import { isThemeId, THEMES, type ThemeId } from "./themes";
 import { getMailDark, setMailDark } from "./readerPrefs";
 import { AutoReplySettings } from "./AutoReplySettings";
 import { getProvider, PROVIDERS, setProvider, type Provider } from "./translateProviders";
-import type { Account, ImapAccount } from "./types";
+import type { Account, BgMode, ImapAccount } from "./types";
 import { IS_ANDROID } from "./platform";
-import { AndroidNotify } from "./AndroidNotify";
+import { AndroidBackground, AndroidNotify } from "./AndroidNotify";
 
 export type SettingsTarget = "signature" | "senders" | "offline" | "spam" | "import" | "addGmail" | "addImap";
 
@@ -33,6 +33,9 @@ interface Props {
   content: boolean;
   background: boolean;
   onBackground: (on: boolean) => void;
+  /** Android: tryb sprawdzania poczty w tle. */
+  bgMode: BgMode;
+  onBgMode: (m: BgMode) => void;
   onNotify: (on: boolean) => void;
   theme: ThemeId;
   onTheme: (t: ThemeId) => void;
@@ -424,9 +427,12 @@ export function SettingsDialog(p: Props) {
                 <Card title="Nowa poczta">
                   <AndroidNotify on={p.notify} content={p.content} onToggle={p.onNotify} onContent={p.onContent} />
                 </Card>
-                <Card title="Sprawdzanie poczty">
+                <Card title="Gdy aplikacja jest zamknięta">
+                  <AndroidBackground mode={p.bgMode} notify={p.notify} onMode={p.onBgMode} />
+                </Card>
+                <Card title="Gdy aplikacja jest otwarta">
                   <Check checked={p.activeOnly} onChange={p.onActiveOnly}>Sprawdzaj tylko konto, na którym pracuję</Check>
-                  <p className="hint">Poczta jest sprawdzana co minutę, gdy RustMail jest otwarty. Po schowaniu lub zamknięciu aplikacji Android może ją uśpić – wtedy powiadomienia i przypomnienia z kalendarza przyjdą dopiero po jej otwarciu.</p>
+                  <p className="hint">Poczta jest sprawdzana co minutę.</p>
                 </Card>
               </>
             )}

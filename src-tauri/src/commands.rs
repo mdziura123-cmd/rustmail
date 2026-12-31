@@ -1127,11 +1127,13 @@ pub async fn poll_mail(
                 }
             }
         }
-        if notify_enabled && !new_ids.is_empty() {
+        // Telefon: część wiadomości mógł już ogłosić proces w tle.
+        let tell = crate::bgcheck::for_app(&format!("g:{email}"), &ids, &new_ids);
+        if notify_enabled && !tell.is_empty() {
             let shown: Vec<&gmail::ThreadSummary> = page
                 .threads
                 .iter()
-                .filter(|t| new_ids.contains(&t.id) && !silenced.contains(&t.id) && !is_muted(t.id.as_str()))
+                .filter(|t| tell.contains(&t.id) && !silenced.contains(&t.id) && !is_muted(t.id.as_str()))
                 .collect();
             let items: Vec<notify::Item> = shown
                 .iter()
@@ -1197,10 +1199,71 @@ pub async fn test_notification() -> Result<(), String> {
 }
 
 /// Stan powiadomień w systemie (telefon). Na komputerze zawsze „dozwolone”.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
 pub struct NotifyStatus {
     pub allowed: bool,
     pub channel: bool,
+    /// Android nie usypia aplikacji (wyłączone oszczędzanie baterii).
+    pub battery: bool,
+    /// Telefon Xiaomi/Poco/Redmi: osobne ustawienie „Autostart”.
+    pub autostart: bool,
+    /// Ostatnie sprawdzenie w tle (ms, 0 = jeszcze nie było) i jego błąd.
+    pub last_at: i64,
+    pub last_error: String,
+}
+
+/// Telefon: tryb pracy w tle (`instant` | `periodic` | `off`) i co pokazywać w powiadomieniach.
+#[tauri::command]
+pub async fn bg_configure(app: AppHandle, mode: String, notify: bool, content: bool) -> Result<(), String> {
+    if !["instant", "periodic", "off"].contains(&mode.as_str()) {
+        return Err("Nieznany tryb pracy w tle.".to_string());
+    }
+    #[cfg(target_os = "android")]
+    {
+        let s = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+        let data = s(app.path().app_data_dir().map_err(|e| e.to_string())?);
+        let conf = s(app.path().app_config_dir().map_err(|e| e.to_string())?);
+        let on = notify && mode != "off";
+        let dir = tauri::async_runtime::spawn_blocking(move || crate::android::bg_configure(&mode, notify, content, &data, &conf))
+            .await
+            .map_err(|e| e.to_string())??;
+        crate::bgcheck::set_app_dir(dir.into(), on);
+    }
+    #[cfg(not(target_os = "android"))]
+    let _ = (app, notify, content);
+    Ok(())
+}
+
+/// Telefon: przypomnienia z kalendarza jako alarmy systemowe – działają także przy zamkniętej aplikacji.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Reminder {
+    pub at: i64,
+    pub title: String,
+    pub text: String,
+}
+
+#[tauri::command]
+pub async fn reminders_set(items: Vec<Reminder>) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    return tauri::async_runtime::spawn_blocking(move || crate::android::reminders_set(&items)).await.map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = items;
+        Ok(())
+    }
+}
+
+/// Telefon: ekran wyłączenia oszczędzania baterii (`battery`) albo autostartu (`autostart`).
+#[tauri::command]
+pub async fn bg_open(what: String) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    return tauri::async_runtime::spawn_blocking(move || crate::android::bg_open(&what)).await.map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = what;
+        Ok(())
+    }
 }
 
 #[tauri::command]
@@ -1208,7 +1271,7 @@ pub async fn notify_status() -> Result<NotifyStatus, String> {
     #[cfg(target_os = "android")]
     return tauri::async_runtime::spawn_blocking(crate::android::notify_status).await.map_err(|e| e.to_string())?;
     #[cfg(not(target_os = "android"))]
-    Ok(NotifyStatus { allowed: true, channel: true })
+    Ok(NotifyStatus { allowed: true, channel: true, battery: true, ..Default::default() })
 }
 
 /// Telefon: prośba o zgodę na powiadomienia (albo ekran ustawień, gdy Android już nie pyta).

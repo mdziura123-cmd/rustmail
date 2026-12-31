@@ -41,6 +41,12 @@ pub fn clean_text(s: &str, max: usize) -> String {
     t
 }
 
+/// Nazwa nadawcy bez cudzysłowów i adresu; gdy jej nie ma – sam adres.
+pub fn sender_name(from: &str) -> String {
+    let (name, email) = crate::gmail::split_address(from);
+    if name.is_empty() { email } else { name }
+}
+
 pub struct Item<'a> {
     pub sender: &'a str,
     pub subject: &'a str,

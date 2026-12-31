@@ -9,7 +9,7 @@ import type {
   SyncResult, ThreadPage, UpdateInfo, UpdateState,
   SpamConfig, SpamLogEntry, SpamScanOutcome, SpamStatus, TrainItem,
   ImapAccount, ImapActOut, ImapFolder, ImapMsg, ImapPage, MailSource,
-  NotifyStatus, PgpImport, PgpKey, PgpOpened, PgpRecipients, PgpStatus,
+  BgMode, NotifyStatus, PgpImport, PgpKey, PgpOpened, PgpRecipients, PgpStatus,
 } from "./types";
 
 /** Lista nie może wisieć w nieskończoność: po limicie czasu pokazujemy błąd zamiast pustego ekranu. */
@@ -48,6 +48,9 @@ function cleanDetail(d: ThreadDetail): ThreadDetail {
     })),
   };
 }
+
+/** Zmiana w kalendarzu – telefon odświeża wtedy alarmy przypomnień. */
+const calChanged = <T,>(v: T): T => { window.dispatchEvent(new Event("rm-cal")); return v; };
 
 export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
@@ -145,6 +148,9 @@ export const api = {
   notifyStatus: () => invoke<NotifyStatus>("notify_status"),
   /** Android: pyta o zgodę na powiadomienia, a gdy system już nie pyta – otwiera ustawienia. */
   notifyAsk: () => invoke<void>("notify_ask"),
+  bgConfigure: (mode: BgMode, notify: boolean, content: boolean) => invoke<void>("bg_configure", { mode, notify, content }),
+  bgOpen: (what: "battery" | "autostart") => invoke<void>("bg_open", { what }),
+  remindersSet: (items: { at: number; title: string; text: string }[]) => invoke<void>("reminders_set", { items }),
   notifySettings: () => invoke<void>("notify_settings"),
   testNotification: () => invoke<void>("test_notification"),
   /** Android: kolor pasków systemu (stanu i nawigacji) zgodny z motywem. */
@@ -209,8 +215,8 @@ export const api = {
   imapPoll: (account: string, notifyEnabled: boolean, showContent: boolean) =>
     invoke<{ moved: number; notified: number; newCount: number; unread: number }>("imap_poll", { account, notifyEnabled, showContent }),
   calRange: (fromMs: number, toMs: number) => invoke<CalEvent[]>("cal_range", { fromMs, toMs }),
-  calSave: (event: CalEvent) => invoke<number>("cal_save", { event }),
-  calDelete: (id: number) => invoke<void>("cal_delete", { id }),
+  calSave: (event: CalEvent) => invoke<number>("cal_save", { event }).then(calChanged),
+  calDelete: (id: number) => invoke<void>("cal_delete", { id }).then(calChanged),
   calRecurring: () => invoke<CalEvent[]>("cal_recurring"),
   calMark: (id: number, occMs: number) => invoke<void>("cal_mark", { id, occMs }),
   calDue: (nowMs: number) => invoke<CalEvent[]>("cal_due", { nowMs }),

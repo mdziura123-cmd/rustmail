@@ -3448,6 +3448,7 @@ dependencies = [
  "base64 0.22.1",
  "dbus",
  "encoding_rs",
+ "jni",
  "keyring",
  "mailparse",
  "rand 0.8.8",

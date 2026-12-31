@@ -6,7 +6,20 @@ export interface AppInfo {
 }
 
 /** Android: czy system pozwala pokazywać powiadomienia i czy kategoria „Nowa poczta” jest włączona. */
-export interface NotifyStatus { allowed: boolean; channel: boolean }
+export interface NotifyStatus {
+  allowed: boolean;
+  channel: boolean;
+  /** Oszczędzanie baterii wyłączone dla RustMail. */
+  battery: boolean;
+  /** Telefon Xiaomi/Poco: osobne ustawienie „Autostart”. */
+  autostart: boolean;
+  /** Ostatnie sprawdzenie w tle (ms, 0 = jeszcze nie było) i jego błąd. */
+  lastAt: number;
+  lastError: string;
+}
+
+/** Android: praca w tle – od razu (stałe połączenie), co ok. 15 minut albo wyłączona. */
+export type BgMode = "instant" | "periodic" | "off";
 
 export interface AuthStatus {
   configured: boolean;

@@ -1421,12 +1421,16 @@ async fn poll_inner(
             }
         }
     }
-    if notify_enabled && !new_ids.is_empty() {
+    // Telefon: część wiadomości mógł już ogłosić proces w tle.
+    let tell = crate::bgcheck::for_app(&format!("i:{account}"), &ids, &new_ids);
+    if notify_enabled && !tell.is_empty() {
         let shown: Vec<&&&Row> = remaining
             .iter()
-            .filter(|r| new_ids.contains(&r.uid.to_string()) && !silenced.contains(&r.uid) && !is_muted(r.subject.as_str()))
+            .filter(|r| tell.contains(&r.uid.to_string()) && !silenced.contains(&r.uid) && !is_muted(r.subject.as_str()))
             .collect();
-        let items: Vec<notify::Item> = shown.iter().map(|r| notify::Item { sender: &r.from, subject: &r.subject, risky: false }).collect();
+        let names: Vec<String> = shown.iter().map(|r| notify::sender_name(&r.from)).collect();
+        let items: Vec<notify::Item> =
+            shown.iter().zip(&names).map(|(r, n)| notify::Item { sender: n, subject: &r.subject, risky: false }).collect();
         if let Some((title, body)) = notify::build_text(&items, show_content) {
             let quick = match shown.as_slice() {
                 [r] => Some(notify::Quick::Imap { account: account.to_string(), folder: inbox.clone(), uid: r.uid }),
@@ -1856,4 +1860,52 @@ async fn idle_session(app: &tauri::AppHandle, account: &str) -> Result<bool, Str
     }
     conn.bye().await;
     Ok(true)
+}
+
+// ---------- Proces w tle na telefonie (bgcheck.rs): tylko odczyt ----------
+
+/// Liczba wiadomości w skrzynce przy ostatnim sprawdzeniu – wykrywa pocztę, która przyszła między
+/// sprawdzeniem a rozpoczęciem IDLE.
+fn bg_totals() -> &'static std::sync::Mutex<std::collections::HashMap<String, u32>> {
+    static T: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, u32>>> = std::sync::OnceLock::new();
+    T.get_or_init(Default::default)
+}
+
+async fn bg_inbox(conn: &mut Conn) -> Result<String, String> {
+    let folders = list_folders(conn).await?;
+    Ok(folders.iter().find(|f| f.role == "inbox").map(|f| f.name.clone()).unwrap_or_else(|| "INBOX".to_string()))
+}
+
+/// Nieprzeczytane z pierwszej strony skrzynki odbiorczej.
+pub async fn bg_unread(account: &str) -> Result<Vec<Row>, String> {
+    let creds = load(account)?;
+    let mut conn = open(&creds).await?;
+    let res = async {
+        let inbox = bg_inbox(&mut conn).await?;
+        list_inner(&mut conn, &inbox, 0).await
+    }
+    .await;
+    conn.bye().await;
+    let page = res?;
+    if let Ok(mut t) = bg_totals().lock() {
+        t.insert(account.to_string(), page.total);
+    }
+    Ok(page.rows.into_iter().filter(|r| r.unread).collect())
+}
+
+/// Czeka na zgłoszenie nowej poczty (IDLE). `Ok(true)` = coś przyszło, `Ok(false)` = minął czas.
+pub async fn bg_idle(account: &str, max: Duration) -> Result<bool, String> {
+    let creds = load(account)?;
+    let mut conn = open(&creds).await?;
+    let caps = conn.ok("CAPABILITY").await?;
+    if !caps.untagged.iter().any(|u| p::has_capability(&u.head, "IDLE")) {
+        conn.bye().await;
+        return Err("Serwer nie obsługuje IDLE.".to_string());
+    }
+    let inbox = bg_inbox(&mut conn).await?;
+    let total = conn.select(&inbox).await?;
+    let before = bg_totals().lock().ok().and_then(|t| t.get(account).copied());
+    let news = before.map_or(false, |b| total > b) || conn.idle_wait(max).await?;
+    conn.bye().await;
+    Ok(news)
 }

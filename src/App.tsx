@@ -54,6 +54,8 @@ import { listen } from "@tauri-apps/api/event";
 import { dropMarkers } from "./emoji";
 import { IS_ANDROID } from "./platform";
 import { onAndroidBack } from "./androidBack";
+import { syncReminders } from "./androidReminders";
+import type { BgMode } from "./types";
 import { CalendarDialog, type CalPrefill } from "./Calendar";
 import { parseCalPrefill } from "./CalendarWindow";
 import type { Account, AppInfo, AuthStatus, ImapAccount, ImapActOut, ImapMsg, ImapRow, LabelInfo, OutboxItem, SchedItem, SnoozeItem, ThreadAction, ThreadDetail, ThreadSummary } from "./types";
@@ -73,7 +75,7 @@ import { getThreadView, threadOf } from "./threads";
 import { dragSource, dropTarget, RowActions, swipeRow, usePullRefresh, type DragMail, type RowAct } from "./rowExtras";
 
 type Theme = ThemeId;
-const LS = { theme: "rm.theme", left: "rm.left", mid: "rm.mid", auto: "rm.autoupdate", notify: "rm.notify", content: "rm.notifycontent", view: "rm.view", keys: "rm.keys", active: "rm.activeonly", bg: "rm.background" };
+const LS = { theme: "rm.theme", left: "rm.left", mid: "rm.mid", auto: "rm.autoupdate", notify: "rm.notify", content: "rm.notifycontent", view: "rm.view", keys: "rm.keys", active: "rm.activeonly", bg: "rm.background", bgMode: "rm.bgmode" };
 try { applyCustomKeys(JSON.parse(localStorage.getItem("rm.keys") ?? "null")); } catch { /* zapisane skróty są nieczytelne – zostają domyślne */ }
 const STAR = "M12 3l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.8 6.1 21l1.2-6.5L2.5 9.9 9.1 9z";
 
@@ -242,7 +244,22 @@ export default function App() {
   const [activeOnly, setActiveOnly] = useState(() => load(LS.active, "1") === "1");
   const [notifyContent, setNotifyContent] = useState(() => load(LS.content, "1") === "1");
   // Blokada kodem: przy uruchomieniu (jeśli kod ustawiono) i po bezczynności.
-  const { locked } = useAppLock();
+  const { locked, enabled: lockOn } = useAppLock();
+  // Telefon: praca w tle (osobny proces). Przy włączonym kodzie PIN powiadomienia z tła nie pokazują nadawcy i tematu.
+  const [bgMode, setBgMode] = useState<BgMode>(() => { const v = load(LS.bgMode, "instant"); return v === "periodic" || v === "off" ? v : "instant"; });
+  useEffect(() => {
+    if (!IS_ANDROID) return;
+    void api.bgConfigure(bgMode, notifyOn, notifyContent && !lockOn).catch((e) => logEvent("Praca w tle", errText(e)));
+  }, [bgMode, notifyOn, notifyContent, lockOn]);
+  useEffect(() => {
+    if (!IS_ANDROID) return;
+    let t = 0;
+    const sync = () => { window.clearTimeout(t); t = window.setTimeout(() => void syncReminders().catch((e) => logEvent("Kalendarz", "Przypomnienia: " + errText(e))), 400); };
+    sync();
+    window.addEventListener("rm-cal", sync);
+    document.addEventListener("visibilitychange", sync);
+    return () => { window.clearTimeout(t); window.removeEventListener("rm-cal", sync); document.removeEventListener("visibilitychange", sync); };
+  }, [lockOn]);
   const [lockIdle, setLockIdle] = useState(getIdleMinutes);
   const lastActivity = useRef(Date.now());
   useEffect(() => {
@@ -1190,7 +1207,7 @@ export default function App() {
         for (const e of due) {
           const when = e.allDay ? "cały dzień" : new Date(e.startMs).toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit" });
           showToast(`Wydarzenie: ${e.title} (${when})`);
-          void api.showNotification(appLock.isLocked() ? "Przypomnienie z kalendarza" : "Wydarzenie: " + e.title, when).catch(() => undefined);
+          if (!IS_ANDROID) void api.showNotification(appLock.isLocked() ? "Przypomnienie z kalendarza" : "Wydarzenie: " + e.title, when).catch(() => undefined);
         }
         let fired = due.length;
         for (const e of await api.calRecurring()) {
@@ -1199,7 +1216,7 @@ export default function App() {
           await api.calMark(e.id, occ);
           const when = e.allDay ? "cały dzień" : new Date(occ).toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit" });
           showToast(`Wydarzenie: ${e.title} (${when})`);
-          void api.showNotification(appLock.isLocked() ? "Przypomnienie z kalendarza" : "Wydarzenie: " + e.title, when).catch(() => undefined);
+          if (!IS_ANDROID) void api.showNotification(appLock.isLocked() ? "Przypomnienie z kalendarza" : "Wydarzenie: " + e.title, when).catch(() => undefined);
           fired += 1;
         }
         if (fired > 0) playSound(soundRef.current);
@@ -2149,7 +2166,7 @@ export default function App() {
           onDelete={async (id) => { try { await outboxOps(imapAccount).del(id); } catch (e) { showToast(errText(e)); } await flushQueue(false); }} />
       )}
       {settingsOpen && (
-        <SettingsDialog version={info?.version} notify={notifyOn} content={notifyContent} background={background} onBackground={(on) => { setBackground(on); save(LS.bg, on ? "1" : "0"); }} gmail={accounts.length ? accounts : email ? [{ email, active: true }] : []} imap={imapAccs} busy={signingIn}
+        <SettingsDialog bgMode={bgMode} onBgMode={(m) => { setBgMode(m); save(LS.bgMode, m); }} version={info?.version} notify={notifyOn} content={notifyContent} background={background} onBackground={(on) => { setBackground(on); save(LS.bg, on ? "1" : "0"); }} gmail={accounts.length ? accounts : email ? [{ email, active: true }] : []} imap={imapAccs} busy={signingIn}
           activeOnly={activeOnly} onActiveOnly={(on) => { setActiveOnly(on); save(LS.active, on ? "1" : "0"); }}
           onSignOut={() => { setSettingsOpen(false); void signOut(); }} onSignOutImap={(a) => { setSettingsOpen(false); void signOutImap(a); }}
           autoUpdate={autoUpdate} onAutoUpdate={toggleAuto} hasPrevious={!!updater.state?.hasPrevious}

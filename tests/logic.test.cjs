@@ -240,3 +240,16 @@ test("nazwa nadawcy na liście bez cudzysłowów i adresu", () => {
   assert.equal(people.senderName("<biuro@firma.pl>"), "biuro@firma.pl");
   assert.equal(people.senderName("biuro@firma.pl"), "biuro@firma.pl");
 });
+
+test("przypomnienia kalendarza dla telefonu", () => {
+  const now = new Date(2026, 11, 31, 12, 0).getTime();
+  const ev = (o) => ({ title: "x", notes: "", endMs: o.startMs + 3600000, allDay: false, remindMin: 15, repeat: "none", untilMs: 0, ...o });
+  const list = recur.reminderList([
+    ev({ id: 1, startMs: now + 3600000 }),
+    ev({ id: 2, startMs: now + 60000, remindMin: -1 }),
+    ev({ id: 3, startMs: now - 7 * 86400000 + 1800000, repeat: "weekly" }),
+    ev({ id: 4, startMs: now - 3600000 }),
+  ], now);
+  assert.deepEqual(list.slice(0, 2).map((r) => [r.event.id, r.at - now]), [[3, 15 * 60000], [1, 45 * 60000]]);
+  assert.ok(list.every((r) => r.event.id === 1 || r.event.id === 3));
+});

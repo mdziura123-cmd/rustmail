@@ -282,6 +282,23 @@ impl Store {
         Ok(conn)
     }
 
+    /// Istniejąca baza do odczytu z drugiego procesu (telefon: sprawdzanie poczty w tle). Niczego nie tworzy,
+    /// nie migruje ani nie naprawia – to robi tylko aplikacja.
+    pub fn open_reader(dir: &Path, key: &str) -> Store {
+        let open = || -> Result<Connection, String> {
+            if !dbkey::valid_key(key) {
+                return Err("Niepoprawny klucz bazy.".to_string());
+            }
+            use rusqlite::OpenFlags;
+            let conn = Connection::open_with_flags(dir.join(DB_FILE), OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+                .map_err(|e| e.to_string())?;
+            conn.execute_batch(&format!("PRAGMA key = {}; PRAGMA query_only = ON;", dbkey::sql_literal(key))).map_err(|e| e.to_string())?;
+            conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?;
+            Ok(conn)
+        };
+        Store { conn: Arc::new(Mutex::new(open().ok())) }
+    }
+
     fn try_open(dir: &Path, key: &str) -> Result<Connection, String> {
         if !dbkey::valid_key(key) {
             return Err("Niepoprawny klucz bazy.".to_string());

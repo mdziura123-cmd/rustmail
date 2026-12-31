@@ -107,3 +107,41 @@ pub fn notify_ask() -> Result<(), String> {
 pub fn notify_settings() -> Result<(), String> {
     call::<serde_json::Value>("notifySettings", serde_json::json!({})).map(|_| ())
 }
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BgArgs<'a> {
+    mode: &'a str,
+    /// Konfiguracja dla procesu w tle (JSON `bgcheck::Cfg`); katalog wspólny uzupełnia Kotlin.
+    config: String,
+}
+
+#[derive(Deserialize)]
+struct DirOut {
+    dir: String,
+}
+
+#[derive(Serialize)]
+struct JsonArgs {
+    json: String,
+}
+
+#[derive(Serialize)]
+struct WhatArgs<'a> {
+    what: &'a str,
+}
+
+/// Zapisuje konfigurację, uruchamia lub wyłącza pracę w tle; zwraca katalog wspólny obu procesów.
+pub fn bg_configure(mode: &str, notify: bool, content: bool, data_dir: &str, config_dir: &str) -> Result<String, String> {
+    let config = serde_json::json!({ "data_dir": data_dir, "config_dir": config_dir, "notify": notify, "content": content }).to_string();
+    call::<DirOut>("bgConfigure", BgArgs { mode, config }).map(|d| d.dir)
+}
+
+pub fn reminders_set(items: &[crate::commands::Reminder]) -> Result<(), String> {
+    let json = serde_json::to_string(items).map_err(|e| e.to_string())?;
+    call::<serde_json::Value>("remindersSet", JsonArgs { json }).map(|_| ())
+}
+
+pub fn bg_open(what: &str) -> Result<(), String> {
+    call::<serde_json::Value>("bgOpen", WhatArgs { what }).map(|_| ())
+}

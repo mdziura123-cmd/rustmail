@@ -61,3 +61,15 @@ export function dueOccurrence(e: CalEvent, nowMs: number): number | null {
   }
   return best;
 }
+
+/** Najbliższe przypomnienia (najwyżej 100, z ok. 50 dni), od najwcześniejszego. */
+export function reminderList(events: CalEvent[], nowMs: number): { at: number; startMs: number; event: CalEvent }[] {
+  const DAYMS = 86_400_000;
+  return events
+    .filter((e) => e.remindMin >= 0)
+    .flatMap((event) => occurrences(event, nowMs - DAYMS, nowMs + 60 * DAYMS)
+      .map((o) => ({ at: o.startMs - event.remindMin * 60_000, startMs: o.startMs, event })))
+    .filter((r) => r.at > nowMs - 10 * 60_000 && r.at < nowMs + 50 * DAYMS)
+    .sort((a, b) => a.at - b.at)
+    .slice(0, 100);
+}

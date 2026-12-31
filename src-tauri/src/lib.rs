@@ -4,6 +4,9 @@ mod autoreply;
 mod printing;
 mod auth;
 mod background;
+// Poza Androidem używane częściowo (testy i wspólna lista ogłoszonych wiadomości).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod bgcheck;
 #[cfg(target_os = "linux")]
 mod sni;
 #[cfg(target_os = "android")]
@@ -211,6 +214,9 @@ pub fn run() {
             commands::notify_status,
             commands::notify_ask,
             commands::notify_settings,
+            commands::bg_configure,
+            commands::reminders_set,
+            commands::bg_open,
             commands::show_notification,
             background::set_background,
             background::set_close_minimize,

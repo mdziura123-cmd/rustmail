@@ -23,7 +23,7 @@ function find(dir, name) {
 const main = find(join(app, "src/main"), "MainActivity.kt");
 if (!main) throw new Error("Nie znaleziono MainActivity.kt");
 const pkgDir = main.slice(0, main.lastIndexOf("/"));
-copyFileSync(join(src, "RustMailPlugin.kt"), join(pkgDir, "RustMailPlugin.kt"));
+for (const f of ["RustMailPlugin.kt", "Background.kt"]) copyFileSync(join(src, f), join(pkgDir, f));
 
 // 2. Ścieżki FileProvidera.
 const xmlDir = join(app, "src/main/res/xml");
@@ -37,6 +37,15 @@ const perms = [
   "android.permission.INTERNET",
   "android.permission.POST_NOTIFICATIONS",
   "android.permission.REQUEST_INSTALL_PACKAGES",
+  // Praca w tle (sprawdzanie poczty) i przypomnienia z kalendarza o dokładnej godzinie.
+  "android.permission.ACCESS_NETWORK_STATE",
+  "android.permission.FOREGROUND_SERVICE",
+  "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+  "android.permission.RECEIVE_BOOT_COMPLETED",
+  "android.permission.WAKE_LOCK",
+  "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
+  "android.permission.USE_EXACT_ALARM",
+  "android.permission.SCHEDULE_EXACT_ALARM",
 ];
 for (const p of perms) {
   if (!m.includes(`"${p}"`)) m = m.replace(/<application/, `<uses-permission android:name="${p}" />\n    <application`);
@@ -52,6 +61,21 @@ if (!m.includes("rustmail_updates")) {
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/rustmail_updates" />
         </provider>
+        <!-- Osobny proces: zamknięcie okna kończy proces aplikacji razem z silnikiem Tauri. -->
+        <service android:name="pl.rustmail.app.MailService" android:process=":bg" android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Stałe połączenie IMAP z serwerem poczty (natychmiastowe powiadomienia)" />
+        </service>
+        <service android:name="pl.rustmail.app.MailJob" android:process=":bg" android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver android:name="pl.rustmail.app.ReminderReceiver" android:process=":bg" android:exported="false" />
+        <receiver android:name="pl.rustmail.app.StartReceiver" android:process=":bg" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>`;
   const i = m.lastIndexOf("</application>");
   if (i < 0) throw new Error("Nieoczekiwany AndroidManifest.xml");

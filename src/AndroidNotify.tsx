@@ -1,22 +1,28 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, errText } from "./api";
-import type { NotifyStatus } from "./types";
+import { fmtDate } from "./util";
+import type { BgMode, NotifyStatus } from "./types";
 
-/** Ustawienia powiadomień na telefonie: o tym, czy powiadomienie się pokaże i jak zabrzmi, decyduje system Android,
- *  więc pokazujemy jego stan i prowadzimy prosto do właściwego ekranu ustawień. */
-export function AndroidNotify({ on, content, onToggle, onContent }: {
-  on: boolean; content: boolean; onToggle: (v: boolean) => void; onContent: (v: boolean) => void;
-}) {
+/** Stan w Androidzie; odświeża się po powrocie z ustawień systemu albo z okna zgody. */
+function useStatus(): NotifyStatus | null {
   const [st, setSt] = useState<NotifyStatus | null>(null);
-  const [msg, setMsg] = useState<string | null>(null);
   const refresh = useCallback(() => { api.notifyStatus().then(setSt).catch(() => setSt(null)); }, []);
-  // Po powrocie z ustawień Androida albo z okna zgody stan mógł się zmienić.
   useEffect(() => {
     refresh();
     document.addEventListener("visibilitychange", refresh);
     window.addEventListener("focus", refresh);
     return () => { document.removeEventListener("visibilitychange", refresh); window.removeEventListener("focus", refresh); };
   }, [refresh]);
+  return st;
+}
+
+/** Ustawienia powiadomień na telefonie: o tym, czy powiadomienie się pokaże i jak zabrzmi, decyduje system Android,
+ *  więc pokazujemy jego stan i prowadzimy prosto do właściwego ekranu ustawień. */
+export function AndroidNotify({ on, content, onToggle, onContent }: {
+  on: boolean; content: boolean; onToggle: (v: boolean) => void; onContent: (v: boolean) => void;
+}) {
+  const st = useStatus();
+  const [msg, setMsg] = useState<string | null>(null);
   const run = (f: Promise<void>, ok?: string) => { setMsg(null); f.then(() => { if (ok) setMsg(ok); }).catch((e) => setMsg(errText(e))); };
   const toggle = (v: boolean) => {
     onToggle(v);
@@ -39,6 +45,50 @@ export function AndroidNotify({ on, content, onToggle, onContent }: {
       </div>
       {msg && <p className="hint" role="status">{msg}</p>}
       <p className="hint">Dźwięk i wibracje ustawia się w Androidzie. Bez nadawcy i tematu zobaczysz tylko, że przyszła nowa poczta. Wiadomości z ostrzeżeniem nigdy nie pokazują treści.</p>
+    </>
+  );
+}
+
+const MODES: { id: BgMode; label: string; desc: string }[] = [
+  { id: "instant", label: "Powiadamiaj od razu", desc: "Stałe połączenie z serwerem. Android pokazuje wtedy ciche powiadomienie „RustMail czeka na nową pocztę”; zużywa więcej baterii. Gmail jest sprawdzany co kilka minut." },
+  { id: "periodic", label: "Sprawdzaj co ok. 15 minut", desc: "Bez stałego powiadomienia. Android może opóźnić sprawdzenie, gdy telefon leży nieużywany." },
+  { id: "off", label: "Nie sprawdzaj", desc: "Nową pocztę zobaczysz po otwarciu aplikacji." },
+];
+
+/** Praca w tle na telefonie: tryb, wyjątek od oszczędzania baterii i wynik ostatniego sprawdzenia. */
+export function AndroidBackground({ mode, notify, onMode }: { mode: BgMode; notify: boolean; onMode: (m: BgMode) => void }) {
+  const st = useStatus();
+  const [msg, setMsg] = useState<string | null>(null);
+  const open = (what: "battery" | "autostart") => { setMsg(null); api.bgOpen(what).catch((e) => setMsg(errText(e))); };
+  const active = notify && mode !== "off";
+  return (
+    <>
+      <div className="bg-modes" role="radiogroup" aria-label="Sprawdzanie poczty w tle">
+        {MODES.map((m) => (
+          <label key={m.id} className={"set-check" + (notify ? "" : " off")}>
+            <input type="radio" name="bgmode" checked={mode === m.id} disabled={!notify} onChange={() => onMode(m.id)} />
+            <span>{m.label}<span className="hint bg-desc">{m.desc}</span></span>
+          </label>
+        ))}
+      </div>
+      {!notify && <p className="hint">Najpierw włącz powiadomienia o nowych wiadomościach.</p>}
+      {active && st && !st.battery && (
+        <div className="notify-warn" role="alert">
+          <p>Android oszczędza baterię i może usypiać RustMail. Zezwól na pracę bez ograniczeń, żeby poczta przychodziła na czas.</p>
+          <button type="button" className="primary" onClick={() => open("battery")}>Zezwól na pracę w tle</button>
+        </div>
+      )}
+      {active && st?.autostart && (
+        <div className="notify-acts">
+          <button type="button" className="set-tile" onClick={() => open("autostart")}>Autostart…</button>
+          <p className="hint">Na telefonach Xiaomi i Poco włącz też autostart, żeby sprawdzanie ruszało po ponownym uruchomieniu telefonu.</p>
+        </div>
+      )}
+      {active && st !== null && st.lastAt > 0 && (
+        <p className={st.lastError ? "error" : "hint"} role="status">Ostatnie sprawdzenie w tle: {fmtDate(st.lastAt)}{st.lastError ? ` – ${st.lastError}` : ""}</p>
+      )}
+      {msg && <p className="hint" role="status">{msg}</p>}
+      <p className="hint">Przypomnienia z kalendarza przychodzą zawsze, bez względu na ten wybór. W tle nie działają filtr spamu, reguły, autoodpowiedź ani zaplanowana wysyłka – wykonają się po otwarciu aplikacji.</p>
     </>
   );
 }

@@ -26,7 +26,10 @@ starszej wersji na nowszą.
 - Kalendarz otwiera się na całym ekranie w aplikacji, nie w osobnym oknie.
 - Załączniki i eksporty trafiają do folderu **Download/RustMail**.
 - Logowanie Gmail: po zalogowaniu w przeglądarce wróć do RustMail – logowanie dokończy się samo.
-- Poczta jest sprawdzana, gdy aplikacja jest otwarta lub niedawno używana; Android usypia aplikacje w tle.
+- Praca w tle (Ustawienia → Powiadomienia): „od razu” (stałe połączenie IMAP IDLE, stałe ciche powiadomienie),
+  „co ok. 15 minut” albo wyłączona. Działa w osobnym procesie `:bg` bez okna i tylko odczytuje pocztę – filtr spamu,
+  reguły, autoodpowiedź i zaplanowana wysyłka wykonują się po otwarciu aplikacji.
+- Przypomnienia z kalendarza to alarmy systemowe – działają także przy zamkniętej aplikacji.
 - Brak: drukowania, OpenPGP (wymaga programu GnuPG), skanowania ClamAV, ikony w zasobniku.
 
 ## Klucz podpisu APK (jednorazowo, przed pierwszym wydaniem z APK)

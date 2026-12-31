@@ -3,9 +3,7 @@ package pl.rustmail.app
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -15,13 +13,14 @@ import android.provider.Settings
 import android.view.View
 import android.webkit.WebView
 import androidx.core.app.ActivityCompat
-import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -39,6 +38,22 @@ class UrlArgs {
 class NotifyArgs {
     var title: String = ""
     var body: String = ""
+}
+
+@InvokeArg
+class BgArgs {
+    var mode: String = "off"
+    var config: String = "{}"
+}
+
+@InvokeArg
+class JsonArgs {
+    var json: String = "[]"
+}
+
+@InvokeArg
+class WhatArgs {
+    var what: String = ""
 }
 
 @InvokeArg
@@ -61,12 +76,18 @@ class UpdateFileProvider : FileProvider()
  */
 @TauriPlugin
 class RustMailPlugin(private val activity: Activity) : Plugin(activity) {
-    private val channelId = "rustmail-mail"
-    private var nextId = 1000
+    private val channelId = Notices.MAIL
 
     override fun load(webView: WebView) {
         super.load(webView)
-        activity.runOnUiThread { fitSystemBars() }
+        activity.runOnUiThread {
+            fitSystemBars()
+            // Znacznik „aplikacja jest na ekranie”: wtedy powiadamia sama, a proces w tle czeka.
+            (activity as? LifecycleOwner)?.lifecycle?.addObserver(object : DefaultLifecycleObserver {
+                override fun onResume(owner: LifecycleOwner) = BgFiles(activity).setVisible(true)
+                override fun onPause(owner: LifecycleOwner) = BgFiles(activity).setVisible(false)
+            })
+        }
         // Android 13+: powiadomienia wymagają zgody – pytamy raz, przy pierwszym uruchomieniu.
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -94,6 +115,49 @@ class RustMailPlugin(private val activity: Activity) : Plugin(activity) {
             WindowInsetsCompat.CONSUMED
         }
         ViewCompat.requestApplyInsets(content)
+    }
+
+    @Command
+    fun bgConfigure(invoke: Invoke) {
+        val args = invoke.parseArgs(BgArgs::class.java)
+        try {
+            val f = BgFiles(activity)
+            f.saveConfig(args.mode, args.config)
+            Bgs.apply(activity)
+            val r = JSObject()
+            r.put("dir", f.dir.absolutePath)
+            invoke.resolve(r)
+        } catch (e: Exception) {
+            invoke.reject("Nie udało się ustawić pracy w tle: " + (e.message ?: ""))
+        }
+    }
+
+    @Command
+    fun remindersSet(invoke: Invoke) {
+        val args = invoke.parseArgs(JsonArgs::class.java)
+        try {
+            Reminders.save(activity, args.json)
+            invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject("Nie udało się ustawić przypomnień: " + (e.message ?: ""))
+        }
+    }
+
+    @SuppressLint("BatteryLife")
+    @Command
+    fun bgOpen(invoke: Invoke) {
+        val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + activity.packageName))
+        val wanted = if (invoke.parseArgs(WhatArgs::class.java).what == "autostart") {
+            Intent().setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")
+        } else {
+            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + activity.packageName))
+        }
+        try {
+            activity.startActivity(wanted.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            invoke.resolve()
+        } catch (e: Exception) {
+            openSettings(invoke, details)
+        }
     }
 
     @Command
@@ -193,12 +257,7 @@ class RustMailPlugin(private val activity: Activity) : Plugin(activity) {
 
     private fun manager(): NotificationManager? = activity.getSystemService(NotificationManager::class.java)
 
-    private fun ensureChannel() {
-        val nm = manager() ?: return
-        if (nm.getNotificationChannel(channelId) == null) {
-            nm.createNotificationChannel(NotificationChannel(channelId, "Nowa poczta", NotificationManager.IMPORTANCE_DEFAULT))
-        }
-    }
+    private fun ensureChannel() = Notices.channels(activity)
 
     @Command
     fun notifyStatus(invoke: Invoke) {
@@ -207,6 +266,11 @@ class RustMailPlugin(private val activity: Activity) : Plugin(activity) {
         val r = JSObject()
         r.put("allowed", NotificationManagerCompat.from(activity).areNotificationsEnabled())
         r.put("channel", ch == null || ch.importance != NotificationManager.IMPORTANCE_NONE)
+        r.put("battery", Bgs.unrestricted(activity))
+        r.put("autostart", Build.MANUFACTURER.equals("xiaomi", ignoreCase = true))
+        val last = BgFiles(activity).last()
+        r.put("lastAt", last.optLong("at", 0))
+        r.put("lastError", last.optString("error", ""))
         invoke.resolve(r)
     }
 
@@ -256,21 +320,7 @@ class RustMailPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
         ensureChannel()
-        val launch = activity.packageManager.getLaunchIntentForPackage(activity.packageName)
-            ?: Intent(activity, activity.javaClass)
-        launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-        val pi = PendingIntent.getActivity(
-            activity, 0, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        val n = NotificationCompat.Builder(activity, channelId)
-            .setSmallIcon(android.R.drawable.ic_dialog_email)
-            .setContentTitle(args.title)
-            .setContentText(args.body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(args.body))
-            .setContentIntent(pi)
-            .setAutoCancel(true)
-            .build()
-        NotificationManagerCompat.from(activity).notify(nextId++, n)
+        Notices.post(activity, args.title, args.body)
         invoke.resolve()
     }
 }
