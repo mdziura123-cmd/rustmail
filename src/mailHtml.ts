@@ -79,6 +79,14 @@ export function cleanStyle(style: string): string {
   return out.join(";");
 }
 
+const zero = (style: string, prop: string) => new RegExp("(?:^|;)\\s*" + prop + "\\s*:\\s*0(?:\\.0+)?(?:px|em|pt|%)?\\s*(?:!important)?\\s*(?:;|$)", "i").test(style);
+/** Element ukryty przez nadawcę (np. tekst zajawki na początku newslettera). Bez usuniętych przez nas stylów
+ *  byłby widoczny jako śmieć, więc pomijamy go razem z zawartością. */
+export function isHidden(style: string): boolean {
+  if (/(?:^|;)\s*display\s*:\s*none/i.test(style) || /(?:^|;)\s*visibility\s*:\s*hidden/i.test(style) || zero(style, "opacity")) return true;
+  return /(?:^|;)\s*overflow\s*:\s*hidden/i.test(style) && ["max-height", "height", "max-width", "width"].some((p) => zero(style, p));
+}
+
 export interface SanitizedMail {
   /** Czy w wiadomości wykryto i (przy hideQuotes) ukryto cytowaną część. */
   hadQuote: boolean;
@@ -203,6 +211,10 @@ export function sanitizeMail(html: string, allowImages: boolean, hideQuotes = fa
       const el = child as Element;
       const tag = el.tagName.toUpperCase();
       if (DROP.has(tag)) return;
+      if (tag !== "IMG" && (el.hasAttribute("hidden") || isHidden(el.getAttribute("style") ?? ""))) {
+        trackers += Array.from(el.querySelectorAll("img")).filter((i) => /^https?:/i.test((i.getAttribute("src") ?? "").trim())).length;
+        return;
+      }
       if (!ALLOWED.has(tag)) {
         walk(el, dst, depth + 1); // nieznany znacznik: zachowujemy tylko zawartość
         return;

@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { getReaderScale, readerVersion, stepReaderScale, subscribeReader, READER_SCALES } from "./readerPrefs";
 import { EmojiText } from "./EmojiText";
 import { api, errText } from "./api";
 import { analyzeLink, type LinkAnalysis } from "./linkCheck";
 import { sanitizeMail } from "./mailHtml";
+import { watchFit } from "./fitMail";
 import { splitQuoted } from "./quoteTrim";
 import { Translator } from "./Translator";
 import type { MessageView } from "./types";
@@ -69,6 +70,14 @@ function MessageContent({ m, strict }: { m: MessageView; strict: boolean }) {
 
   const clean = useMemo(() => (m.html ? sanitizeMail(m.html, allowImages, !showQuote) : null), [m.html, allowImages, showQuote]);
   const split = useMemo(() => splitQuoted(m.body), [m.body]);
+
+  // React podmienia treść tylko przy zmianie obiektu, więc dopasowanie do ekranu (fitMail) przetrwa inne odświeżenia.
+  const inner = useMemo(() => ({ __html: `<div class="mail-fit">${clean?.html ?? ""}</div>` }), [clean]);
+  const scale = useSyncExternalStore(subscribeReader, getReaderScale);
+  useLayoutEffect(() => {
+    if (asText || !box.current) return;
+    return watchFit(box.current);
+  }, [inner, asText, scale]);
 
   // Obrazy pobiera backend (tylko https, publiczne adresy, limit rozmiaru) po zgodzie użytkownika.
   useEffect(() => {
@@ -172,7 +181,7 @@ function MessageContent({ m, strict }: { m: MessageView; strict: boolean }) {
           </button>
         </p>
       )}
-      <div ref={box} className={"mail-html" + (orig ? " orig" : "")} dangerouslySetInnerHTML={{ __html: clean.html }}
+      <div ref={box} className={"mail-html" + (orig ? " orig" : "")} dangerouslySetInnerHTML={inner}
         onClick={(e) => { if (onActivate(e.target)) e.preventDefault(); }}
         onKeyDown={(e) => { if (e.key === "Enter" && onActivate(e.target)) e.preventDefault(); }} />
       {pending && (

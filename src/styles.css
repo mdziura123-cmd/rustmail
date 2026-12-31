@@ -890,3 +890,9 @@ html.is-android .cal-foot { display: grid; gap: 10px; margin-top: 8px; padding-t
 .notify-warn { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--warn); border-radius: 8px; background: var(--panel-2); }
 .bg-modes { display: grid; gap: 12px; }
 .bg-desc { display: block; margin-top: 2px; }
+
+/* Mail HTML na wąskim ekranie (fitMail.ts): treść dopasowana do szerokości */
+.mail-html.fluid { padding: 10px 8px; }
+.mail-html.fluid img { max-width: var(--fit-w); }
+.mail-html.fluid .mail-fit > :is(table, div, center) { margin-left: auto; margin-right: auto; }
+.phone .thread .bubble > .mail-html { margin-left: 4px; margin-right: 4px; }
