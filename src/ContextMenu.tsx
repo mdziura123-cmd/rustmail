@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ActIcon, type ActIconName } from "./ActIcon";
 import { clientRect, cssZoom } from "./display";
+import { IS_ANDROID } from "./platform";
 
 export interface MenuItem {
   label: string;
@@ -29,6 +30,9 @@ export function ContextMenu({ x, y, items, onClose }: Open & { onClose: () => vo
       left: Math.max(4, Math.min(x, window.innerWidth - r.width - 4)) / cssZoom(),
       top: Math.max(4, Math.min(y, window.innerHeight - r.height - 4)) / cssZoom(),
     });
+    // Telefon: zabranie kursora z pola schowałoby klawiaturę, a zmiana wysokości okna zamknęłaby menu.
+    const cur = document.activeElement as HTMLElement | null;
+    if (IS_ANDROID && cur && (cur.isContentEditable || /^(INPUT|TEXTAREA)$/.test(cur.tagName))) return;
     el.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
   }, [x, y, items]);
 

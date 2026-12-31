@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ActIcon } from "./ActIcon";
+import { IS_ANDROID } from "./platform";
 import { api, errText } from "./api";
 import { AddressInput } from "./AddressInput";
 import { RichEditor, type EditorApi } from "./RichEditor";
@@ -338,14 +339,72 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
     else setConfirmClose(false);
   };
 
+  // Komunikaty i planowanie wysyłki; na telefonie u góry, bo dół okna zasłania klawiatura.
+  const notices = (
+    <>
+      {error && <p className="error pad" role="alert">{error}</p>}
+      {canQueue && !sending && (
+        <div className="queue-offer" role="status">
+          <p>
+            {imapAcc ? "Nie ma połączenia z serwerem poczty." : "Nie ma połączenia z Gmail."} Możesz zapisać wiadomość w kolejce – wyśle się sama, gdy wróci sieć (aplikacja
+            musi być wtedy uruchomiona). Do tego czasu wiadomość leży na dysku w szyfrowanej bazie lokalnej.
+          </p>
+          <button onClick={() => void queue()}>Zapisz w kolejce do wysłania</button>
+        </div>
+      )}
+
+      {schedOpen && !sending && (
+        <div className="sched-panel" role="group" aria-label="Zaplanuj wysyłkę">
+          <span className="hint">Wyślij:</span>
+          <button className="small" onClick={() => void schedule(addHours(new Date(), 1).getTime())}>za godzinę</button>
+          <button className="small" onClick={() => void schedule(nextMorning(0).getTime())}>jutro o 8:00</button>
+          <button className="small" onClick={() => void schedule(nextMorning(1).getTime())}>w poniedziałek o 8:00</button>
+          <input type="datetime-local" value={schedAt} onChange={(e) => setSchedAt(e.target.value)} aria-label="Data i godzina wysyłki" />
+          <button className="small primary" onClick={() => void schedule(new Date(schedAt).getTime())}>Zaplanuj</button>
+        </div>
+      )}
+    </>
+  );
+  const toggleSched = () => { setSchedOpen((o) => !o); if (!schedAt) setSchedAt(toLocalInput(addHours(new Date(), 1))); };
+  const templateItems = () => {
+    const list = loadTemplates();
+    return list.length === 0
+      ? [{ label: "Brak szablonów (Ustawienia → Poczta)", disabled: true, onClick: () => undefined }]
+      : list.map((t) => ({ label: t.name, onClick: () => editorApi.current?.insertText(t.text) }));
+  };
+  const discardLabel = draftId ? "Usuń wersję roboczą" : "Odrzuć wiadomość";
+  // Dotknięcie przycisku nie zabiera kursora z treści, więc klawiatura zostaje otwarta.
+  const keepFocus = (e: React.MouseEvent) => e.preventDefault();
+
   return (
     <section className="compose" aria-label={MODE_TITLE[init.mode]}>
       <header className="compose-head">
+        {IS_ANDROID && <button className="small" disabled={sending} data-back title="Zamknij" aria-label="Zamknij" onClick={() => void requestClose()}><ActIcon n="clear" /></button>}
         <h2>{MODE_TITLE[init.mode]}</h2>
         <span className="status-text" aria-live="polite">{status}</span>
         <span className="grow" />
-        <button className="small" disabled={sending} title="Zapisz wersję roboczą" aria-label="Zapisz wersję roboczą" onClick={() => void saveDraft(true)}><ActIcon n="save" /></button>
-        <button className="small" disabled={sending} data-back title="Zamknij" aria-label="Zamknij" onClick={() => void requestClose()}><ActIcon n="clear" /></button>
+        {IS_ANDROID ? (
+          <>
+            <button className="small" disabled={sending} title="Dodaj załącznik" aria-label="Dodaj załącznik" onClick={() => fileRef.current?.click()}><ActIcon n="attach" /></button>
+            <button className="small" disabled={sending} title="Więcej" aria-label="Więcej opcji wiadomości" onMouseDown={keepFocus} onClick={(e) => {
+              const b = clientRect(e.currentTarget);
+              const at = [Math.max(8, b.right - 240), b.bottom + 4] as const;
+              tplMenu.show(...at, [
+                { label: "Zaplanuj wysyłkę", icon: "clock", onClick: toggleSched },
+                { label: "Wstaw szablon", icon: "list", onClick: () => tplMenu.show(...at, templateItems()) },
+                { label: "Zapisz wersję roboczą", icon: "save", onClick: () => void saveDraft(true) },
+                "sep",
+                { label: discardLabel, icon: "trash", danger: true, onClick: () => void discard() },
+              ]);
+            }}><ActIcon n="more" /></button>
+            <button className="small primary" disabled={sending} title={sending ? "Wysyłanie…" : "Wyślij"} aria-label={sending ? "Wysyłanie…" : "Wyślij"} aria-busy={sending} onMouseDown={keepFocus} onClick={send}><ActIcon n="send" /></button>
+          </>
+        ) : (
+          <>
+            <button className="small" disabled={sending} title="Zapisz wersję roboczą" aria-label="Zapisz wersję roboczą" onClick={() => void saveDraft(true)}><ActIcon n="save" /></button>
+            <button className="small" disabled={sending} data-back title="Zamknij" aria-label="Zamknij" onClick={() => void requestClose()}><ActIcon n="clear" /></button>
+          </>
+        )}
       </header>
 
       {confirmClose && (
@@ -356,6 +415,8 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
           <button className="small" data-back onClick={() => setConfirmClose(false)}>Wróć do edycji</button>
         </div>
       )}
+
+      {IS_ANDROID && notices}
 
       <div className="fields">
         {senders && senders.length > 1 && init.mode === "new" && (
@@ -403,27 +464,7 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
         </ul>
       )}
 
-      {error && <p className="error pad" role="alert">{error}</p>}
-      {canQueue && !sending && (
-        <div className="queue-offer" role="status">
-          <p>
-            {imapAcc ? "Nie ma połączenia z serwerem poczty." : "Nie ma połączenia z Gmail."} Możesz zapisać wiadomość w kolejce – wyśle się sama, gdy wróci sieć (aplikacja
-            musi być wtedy uruchomiona). Do tego czasu wiadomość leży na dysku w szyfrowanej bazie lokalnej.
-          </p>
-          <button onClick={() => void queue()}>Zapisz w kolejce do wysłania</button>
-        </div>
-      )}
-
-      {schedOpen && !sending && (
-        <div className="sched-panel" role="group" aria-label="Zaplanuj wysyłkę">
-          <span className="hint">Wyślij:</span>
-          <button className="small" onClick={() => void schedule(addHours(new Date(), 1).getTime())}>za godzinę</button>
-          <button className="small" onClick={() => void schedule(nextMorning(0).getTime())}>jutro o 8:00</button>
-          <button className="small" onClick={() => void schedule(nextMorning(1).getTime())}>w poniedziałek o 8:00</button>
-          <input type="datetime-local" value={schedAt} onChange={(e) => setSchedAt(e.target.value)} aria-label="Data i godzina wysyłki" />
-          <button className="small primary" onClick={() => void schedule(new Date(schedAt).getTime())}>Zaplanuj</button>
-        </div>
-      )}
+      {!IS_ANDROID && notices}
 
       {undoLeft !== null && (
         <div className="undo-send" role="alertdialog" aria-live="assertive">
@@ -464,17 +505,15 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
           </form>
         </div>
       )}
-      <footer className="compose-foot">
+      <input ref={fileRef} type="file" multiple hidden onChange={(e) => void addFiles(e.target.files)} />
+      {!IS_ANDROID && <footer className="compose-foot">
         <button className="primary" disabled={sending} title={sending ? "Wysyłanie…" : "Wyślij"} aria-label={sending ? "Wysyłanie…" : "Wyślij"} aria-busy={sending} onClick={send}><ActIcon n="send" /></button>
-        <button disabled={sending} title="Zaplanuj wysyłkę" aria-label="Zaplanuj wysyłkę" aria-expanded={schedOpen} onClick={() => { setSchedOpen((o) => !o); if (!schedAt) setSchedAt(toLocalInput(addHours(new Date(), 1))); }}><ActIcon n="clock" /></button>
+        <button disabled={sending} title="Zaplanuj wysyłkę" aria-label="Zaplanuj wysyłkę" aria-expanded={schedOpen} onClick={toggleSched}><ActIcon n="clock" /></button>
         <button disabled={sending} title="Wstaw szablon odpowiedzi" aria-label="Wstaw szablon odpowiedzi" onMouseDown={(e) => e.preventDefault()} onClick={(e) => {
           const r = clientRect(e.currentTarget);
-          const list = loadTemplates();
-          tplMenu.show(r.left, r.top - 8 - Math.min(list.length, 8) * 34, list.length === 0
-            ? [{ label: "Brak szablonów (Ustawienia → Poczta)", disabled: true, onClick: () => undefined }]
-            : list.map((t) => ({ label: t.name, onClick: () => editorApi.current?.insertText(t.text) })));
+          const items = templateItems();
+          tplMenu.show(r.left, r.top - 8 - Math.min(items.length, 8) * 34, items);
         }}><ActIcon n="list" /></button>
-        <input ref={fileRef} type="file" multiple hidden onChange={(e) => void addFiles(e.target.files)} />
         <button disabled={sending} title="Dodaj załącznik" aria-label="Dodaj załącznik" onClick={() => fileRef.current?.click()}><ActIcon n="attach" /></button>
         <span className="sep" />
         <button disabled={sending} className={pgpSign ? "toggle on" : "toggle"} aria-pressed={pgpSign}
@@ -487,10 +526,10 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
           title={pgpKey ? "Mój klucz publiczny zostanie dołączony" : "Dołącz mój klucz publiczny OpenPGP"}
           aria-label="Dołącz mój klucz publiczny OpenPGP" onClick={() => setPgpKey((v) => !v)}><ActIcon n="key" /></button>
         <span className="grow" />
-        <button className="small warn" disabled={sending} title={draftId ? "Usuń wersję roboczą" : "Odrzuć wiadomość"} aria-label={draftId ? "Usuń wersję roboczą" : "Odrzuć wiadomość"} onClick={() => void discard()}>
+        <button className="small warn" disabled={sending} title={discardLabel} aria-label={discardLabel} onClick={() => void discard()}>
           <ActIcon n="trash" />
         </button>
-      </footer>
+      </footer>}
       {tplMenu.menu}
     </section>
   );

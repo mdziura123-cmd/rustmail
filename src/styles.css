@@ -852,18 +852,20 @@ html.is-android .msg-to { display: none; }
 .phone .thread .bubble > :not(.bubble-head) { margin-left: 12px; margin-right: 12px; }
 .phone .mh-line { flex-wrap: wrap; gap: 0 8px; }
 html.is-android .qr-hint { display: none; }
-.phone .compose-head, .phone .compose-foot { padding-left: 12px; padding-right: 12px; }
-.phone .compose-head h2 { white-space: nowrap; }
+.phone .compose-head { padding-left: 12px; padding-right: 12px; }
+.phone .compose-head { gap: 8px; }
+.phone .compose-head h2 { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone .compose-head .status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.phone .compose-head button { flex: none; }
+.phone .compose .editor { min-height: 130px; }
+/* Po dotknięciu ekran zostawia przycisk w stanie :hover – główny przycisk ma zachować kolor. */
+html.is-android .compose-head .primary, html.is-android .compose-head .primary:hover { background: var(--accent); min-width: 56px; }
 .phone .fields { padding: 8px 12px 0; }
 .phone .fields { grid-template-columns: minmax(0, 1fr); }
 .phone .fields label { grid-template-columns: 52px minmax(0, 1fr); }
 .phone .fields :is(input, select) { width: 100%; min-width: 0; }
 html.is-android .spell-lang select { padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--ink); font: inherit; }
 .phone .editor { margin: 10px 12px; }
-.phone .compose-foot { gap: 6px; padding-bottom: 10px; }
-.phone .compose-foot button { min-width: 44px; }
-/* OpenPGP wymaga programu GnuPG, którego na Androidzie nie ma. */
-html.is-android .compose-foot .toggle, html.is-android .compose-foot .sep { display: none; }
 .phone .toolbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
 .phone .toolbar > * { flex: none; }
 
