@@ -1,6 +1,8 @@
 # RustMail na Androida
 
-Ten sam kod co na komputerze, zbudowany jako aplikacja Androida (arm64 – np. Poco F5).
+Ten sam kod co na komputerze, zbudowany jako aplikacja Androida (arm64 – np. Poco F5). Działa też na tabletach Huawei
+z HarmonyOS 2–4.x, które uruchamiają pliki APK (HarmonyOS 5/NEXT już nie). Interfejs ma obejścia dla starszego WebView
+(sprawdzany na silnikach Chromium 92 i 103).
 
 ## Instalacja z pliku
 

@@ -65,7 +65,7 @@ import "./themes.css";
 import "./styles.css";
 import "./compose.css";
 import { printReader } from "./printing";
-import { getBusiness, listText, cssZoom } from "./display";
+import { getBusiness, listText, clientRect, cssZoom } from "./display";
 import { Avatar } from "./Avatar";
 import { ContactCard } from "./ContactCard";
 import { CommandPalette, type Cmd } from "./CommandPalette";
@@ -1684,6 +1684,7 @@ export default function App() {
   const newMessage = () => { const from = imapAccount ? "imap:" + imapAccount : "gmail"; startCompose(buildNew(sigFor(from)), from); };
   const canCompose = imapAccount ? true : Boolean(email) && !needsReauth;
   const waiting = email || imapAccount ? outbox.length + scheduled.length + snoozed.length : 0;
+  const statusBar = !phone || updater.phase !== "idle" || waiting > 0;
   const switcher = email || hasImap ? (
     <AccountSwitcher gmail={accounts.length ? accounts : email ? [{ email, active: true }] : []} imap={imapAccs} view={view}
       label={imapAccount ?? email ?? "RustMail"} busy={signingIn}
@@ -1900,7 +1901,7 @@ export default function App() {
                   return (
                   <li key={t.id} className={selected.has(t.id) ? "picked" : ""} {...gmailSwipe(t)}>
                     <button data-thread={t.id}
-                      className={"row" + (t.id === openId ? " active" : "") + (t.unread ? " unread" : "")}
+                      className={"row with-av" + (t.id === openId ? " active" : "") + (t.unread ? " unread" : "")}
                       aria-pressed={selected.has(t.id)} {...dragSource(() => gmailDrag(t))}
                       onClick={(e) => onRowClick(e, t)} {...gm.bind(() => gmailRowMenu(t))}>
                       <Avatar className="row-av" name={t.participants.split(",")[0] ?? ""} email={(t.senders ?? "").split(/\s+/)[0] ?? ""} />
@@ -1979,7 +1980,7 @@ export default function App() {
             <div className="empty"><p className="error" role="alert">{detailError}</p></div>
           ) : detail ? (
             <>
-              <header className="reader-head">
+              <header className="reader-head with-cmdbar">
                 <h2>{detail.subject}</h2>
                 <div className="tools actions cmdbar" role="toolbar" aria-label="Akcje na konwersacji">
                   <div className="tgroup" role="group" aria-label="Odpowiedź">
@@ -2033,13 +2034,13 @@ export default function App() {
                       </details>
                     )}
                     {detail.inInbox && <button title="Odłóż na później" aria-label="Odłóż na później" disabled={needsReauth}
-                      onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); gm.show(r.left, r.bottom + 4, snoozePresets().map((sp) => ({ label: "Odłóż: " + sp.label, icon: "clock" as const, onClick: () => void snoozeThreads([detail.id], sp.ms) }))); }}><ActIcon n="clock"/></button>}
+                      onClick={(e) => { const r = clientRect(e.currentTarget); gm.show(r.left, r.bottom + 4, snoozePresets().map((sp) => ({ label: "Odłóż: " + sp.label, icon: "clock" as const, onClick: () => void snoozeThreads([detail.id], sp.ms) }))); }}><ActIcon n="clock"/></button>}
                     {email && <MuteButton kind="g" account={email} item={detail.id} onToast={showToast} />}
                   </div>
                   <div className="tgroup" role="group" aria-label="Więcej">
                     <button title="Więcej: drukuj, kalendarz, nadawca, zwijanie wątku" aria-label="Więcej akcji" aria-haspopup="menu"
                       onClick={(e) => {
-                        const r = e.currentTarget.getBoundingClientRect();
+                        const r = clientRect(e.currentTarget);
                         const t = replyTarget(detail.messages);
                         const items: MenuEntry[] = [
                           ...(IS_ANDROID ? [] : [{ label: "Drukuj lub zapisz jako PDF", icon: "print" as const, onClick: () => void printReader() }]),
@@ -2101,12 +2102,12 @@ export default function App() {
         )}
       </div>
 
-      {phone && !paneReader && canCompose && selected.size === 0 && imapSel.size === 0 && (
-        <button className="fab" title="Nowa wiadomość" aria-label="Nowa wiadomość" onClick={newMessage}>
+      {phone && !paneReader && !drawer && canCompose && selected.size === 0 && imapSel.size === 0 && (
+        <button className={"fab" + (statusBar ? " above-status" : "")} title="Nowa wiadomość" aria-label="Nowa wiadomość" onClick={newMessage}>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM14 6l4 4" /></svg>
         </button>
       )}
-      {(!phone || updater.phase !== "idle" || waiting > 0) && <StatusBar info={info} u={updater} outboxCount={waiting} onOutbox={() => setOutboxOpen(true)} />}
+      {statusBar && <StatusBar info={info} u={updater} outboxCount={waiting} onOutbox={() => setOutboxOpen(true)} />}
 
       {toast && (
         <div className="toast" role="status" key={toast.key}>

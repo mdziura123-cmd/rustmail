@@ -79,6 +79,28 @@ function applyScale(v: number) {
 /** Powiększenie z CSS: przez tyle dzielimy współrzędne ekranu (dotyk, getBoundingClientRect), zanim trafią do stylów. */
 export function cssZoom(): number { return IS_ANDROID ? getScale() : 1; }
 
+let probed: { scale: number; rect: number } | null = null;
+/** W jakiej skali przeglądarka podaje getBoundingClientRect przy powiększeniu z CSS: nowe silniki (Chrome 128+)
+ *  w pikselach ekranu, starsze – w pikselach strony, bez powiększenia. Sprawdzamy na elemencie o znanej szerokości. */
+export function rectZoom(): number {
+  const scale = cssZoom();
+  if (scale === 1) return 1;
+  if (probed?.scale !== scale) {
+    const d = document.createElement("div");
+    d.style.cssText = "position:fixed;left:0;top:0;width:100px;height:0;visibility:hidden";
+    document.body.appendChild(d);
+    probed = { scale, rect: d.getBoundingClientRect().width / 100 || scale };
+    d.remove();
+  }
+  return probed.rect;
+}
+/** Położenie elementu w tych samych współrzędnych co zdarzenia dotyku i window.innerWidth. */
+export function clientRect(el: Element): { left: number; top: number; right: number; bottom: number; width: number; height: number } {
+  const r = el.getBoundingClientRect();
+  const k = cssZoom() / rectZoom();
+  return { left: r.left * k, top: r.top * k, right: r.right * k, bottom: r.bottom * k, width: r.width * k, height: r.height * k };
+}
+
 export function setScale(n: number) {
   const v = (SCALES as readonly number[]).includes(n) ? n : 1;
   write(KEY_SCALE, String(v));

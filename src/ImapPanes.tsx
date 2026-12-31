@@ -27,7 +27,7 @@ import { QuickReply } from "./QuickReply";
 import { getThreadView, groupRows, setThreadView } from "./threads";
 import { Avatar } from "./Avatar";
 import { ContactCard } from "./ContactCard";
-import { listText } from "./display";
+import { clientRect, listText } from "./display";
 import { senderName } from "./people";
 import { IS_ANDROID } from "./platform";
 
@@ -279,7 +279,7 @@ export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSele
             const unread = head && !expanded ? g.rows.some((x) => x.unread) : r.unread;
             return (
               <li key={r.uid} className={(selected.has(r.uid) ? "picked" : "") + (head ? "" : " thr-child") + (head && extra > 0 ? " thr-head" : "")} {...rowSwipe?.(r)}>
-                <button className={"row" + (r.uid === openUid ? " active" : "") + (unread ? " unread" : "")}
+                <button className={"row with-av" + (r.uid === openUid ? " active" : "") + (unread ? " unread" : "")}
                   aria-pressed={selected.has(r.uid)} {...(rowDrag ? dragSource(() => rowDrag(r)) : {})}
                   onClick={(e) => onRowClick(e, r)} {...cm.bind(() => rowMenu(r))}>
                   <Avatar className="row-av" name={senderName(r.from)} email={emailOf(r.from)} size={head ? 32 : 24} />
@@ -439,7 +439,7 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
       {!loading && !msg && !err && <EmptyState icon="open" title="Wybierz wiadomość" text="Kliknij wiadomość na liście, aby ją tu przeczytać." />}
       {msg && (
         <>
-          <header className="reader-head">
+          <header className="reader-head with-cmdbar">
             <h2>{msg.subject || "(bez tematu)"}</h2>
             <div className="tools actions cmdbar" role="toolbar" aria-label="Akcje na wiadomości">
               <div className="tgroup" role="group" aria-label="Odpowiedź">
@@ -467,7 +467,7 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
               <div className="tgroup" role="group" aria-label="Więcej">
                 <button title="Więcej: drukuj, kalendarz" aria-label="Więcej akcji" aria-haspopup="menu"
                   onClick={(e) => {
-                    const r = e.currentTarget.getBoundingClientRect();
+                    const r = clientRect(e.currentTarget);
                     const items: MenuEntry[] = IS_ANDROID ? [] : [{ label: "Drukuj lub zapisz jako PDF", icon: "print", onClick: () => void printReader() }];
                     if (onCalendar) items.push({ label: "Dodaj do kalendarza", icon: "calendar", onClick: () => onCalendar(msg.subject, msg.text || "") });
                     more.show(Math.max(8, r.right - 240), r.bottom + 4, items);

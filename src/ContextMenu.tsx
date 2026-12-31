@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ActIcon, type ActIconName } from "./ActIcon";
-import { cssZoom } from "./display";
+import { clientRect, cssZoom } from "./display";
 
 export interface MenuItem {
   label: string;
@@ -24,7 +24,7 @@ export function ContextMenu({ x, y, items, onClose }: Open & { onClose: () => vo
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const r = el.getBoundingClientRect();
+    const r = clientRect(el);
     setPos({
       left: Math.max(4, Math.min(x, window.innerWidth - r.width - 4)) / cssZoom(),
       top: Math.max(4, Math.min(y, window.innerHeight - r.height - 4)) / cssZoom(),

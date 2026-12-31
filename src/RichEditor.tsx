@@ -1,4 +1,4 @@
-import { cssZoom } from "./display";
+import { rectZoom } from "./display";
 import { useEffect, useRef, useState } from "react";
 import { ActIcon } from "./ActIcon";
 import { EMOJI, emojiImgHtml, emojiSrc, keyOfChar } from "./emoji";
@@ -50,7 +50,7 @@ export function RichEditor({ initialHtml, onChange, disabled, apiRef }: Props) {
     ov.textContent = "";
     const o = ov.getBoundingClientRect();
     const e = el.getBoundingClientRect();
-    const z = cssZoom();
+    const z = rectZoom();
     for (const r of marks.current) {
       for (const q of Array.from(r.getClientRects())) {
         if (q.width < 1 || q.bottom < e.top || q.top > e.bottom) continue;

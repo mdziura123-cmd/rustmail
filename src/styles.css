@@ -637,8 +637,8 @@ img.emo.big { width: 26px; height: 26px; vertical-align: middle; margin: 0; }
 .thr-date { color: var(--muted); flex-shrink: 0; }
 
 /* ===== Pasek poleceń wiadomości: tytuł nad paskiem, przyciski w grupach, bez animacji ===== */
-.reader-head:has(.cmdbar) { flex-direction: column; align-items: stretch; gap: 10px; padding: 14px 18px 10px; }
-.reader-head:has(.cmdbar) h2 { flex: none; font-size: 18px; font-weight: 650; line-height: 1.3; }
+.reader-head.with-cmdbar { flex-direction: column; align-items: stretch; gap: 10px; padding: 14px 18px 10px; }
+.reader-head.with-cmdbar h2 { flex: none; font-size: 18px; font-weight: 650; line-height: 1.3; }
 .tools.actions.cmdbar { flex: none; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 6px 0; }
 .tools.cmdbar .tgroup { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 0 8px; }
 .tools.cmdbar .tgroup:first-child { padding-left: 0; }
@@ -705,9 +705,9 @@ body { font-size: var(--fs-md); }
 
 /* Inicjały */
 .avatar { display: inline-grid; place-items: center; flex-shrink: 0; border-radius: 50%; color: #fff; font-weight: 650; letter-spacing: .02em; line-height: 1; user-select: none; }
-.row:has(.row-av) { grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 12px; }
+.row.with-av { grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 12px; }
 .row .row-av { grid-row: 1 / span 3; align-self: start; margin-top: 2px; }
-.row:has(.row-av) .subj, .row:has(.row-av) .snip { grid-column: 2 / -1; }
+.row.with-av .subj, .row.with-av .snip { grid-column: 2 / -1; }
 :root.density-compact .row .row-av { width: 24px !important; height: 24px !important; font-size: 10px !important; grid-row: 1 / span 2; }
 .layout-narrow .row .row-av { width: 30px; height: 30px; }
 
@@ -780,7 +780,6 @@ kbd { display: inline-block; min-width: 18px; padding: 0 5px; margin: 0 1px; bor
 
 /* ---------- Android (jedno okno, bez przycisków okna, większe cele dotyku) ---------- */
 html.is-android .tb-btns, html.is-android .print-only-desktop { display: none !important; }
-html.is-android .cal-modal { width: 100%; }
 html.is-android .modal { grid-template-columns: minmax(0, 1fr); max-width: 100%; max-height: calc(100vh / var(--ui-zoom, 1) - 32px); }
 html.is-android .rail-btn { min-height: 44px; }
 html.is-android { -webkit-tap-highlight-color: transparent; overscroll-behavior: none; }
@@ -833,27 +832,26 @@ html.is-android .tb-sbtn.go { display: none; }
 
 .fab { position: fixed; right: 16px; bottom: calc(60px + 16px); z-index: 12; display: grid; place-items: center; width: 56px; height: 56px; border-radius: 16px; background: var(--accent); color: var(--accent-ink); box-shadow: 0 0 0 3px var(--panel); }
 .fab svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-.app:has(> .status) .fab { bottom: calc(60px + 16px + 50px); }
-.app:has(> .drawer-open) .fab { display: none; }
+.fab.above-status { bottom: calc(60px + 16px + 50px); }
 html.is-android .toast { bottom: 76px; width: max-content; }
 html.is-android .status { flex-wrap: wrap; min-height: 50px; }
 
 /* Czytnik i pisanie na telefonie */
 .phone .back-btn { min-height: 52px; font-size: 15px; background: var(--panel-2); }
-.phone .reader-head:has(.cmdbar) { position: static; padding: 12px 16px 8px; }
-.phone .reader-head:has(.cmdbar) h2 { flex: none; }
+.phone .reader-head.with-cmdbar { position: static; padding: 12px 16px 8px; }
+.phone .reader-head.with-cmdbar h2 { flex: none; }
 .phone .tools.cmdbar button, .phone .tools.cmdbar summary { height: 42px; min-width: 42px; }
 .phone .tools.actions.cmdbar { gap: 4px 2px; }
 .phone .tools.cmdbar .tgroup { display: contents; }
 .phone .cmdbar { position: relative; }
 .phone .cmdbar :is(.prio-menu, .label-menu) { position: static; }
 .phone .cmdbar :is(.prio-pop, .label-pop) { left: 0; right: 0; top: calc(100% + 4px); }
-.phone .msg-to { display: none; }
+html.is-android .msg-to { display: none; }
 .phone .thread { padding: 10px 8px 24px; }
 .phone .thread .bubble-head { padding: 10px 12px; }
 .phone .thread .bubble > :not(.bubble-head) { margin-left: 12px; margin-right: 12px; }
 .phone .mh-line { flex-wrap: wrap; gap: 0 8px; }
-.phone .qr-hint { display: none; }
+html.is-android .qr-hint { display: none; }
 .phone .compose-head, .phone .compose-foot { padding-left: 12px; padding-right: 12px; }
 .phone .compose-head h2 { white-space: nowrap; }
 .phone .fields { padding: 8px 12px 0; }
@@ -871,7 +869,7 @@ html.is-android .compose-foot .toggle, html.is-android .compose-foot .sep { disp
 
 /* Kalendarz na telefonie */
 @media (max-width: 760px) {
-  html.is-android .cal-modal { padding: 8px 12px 20px; }
+  html.is-android .cal-modal { width: 100%; padding: 8px 12px 20px; }
   html.is-android .cal-head { position: sticky; top: -8px; z-index: 3; margin: -8px -12px 0; padding: 6px 12px; background: var(--panel); gap: 4px; }
   html.is-android .cal-head h3 { flex: 1; min-width: 0; font-size: 17px; line-height: 1.15; }
   html.is-android .cal-head .grow { display: none; }
@@ -896,3 +894,37 @@ html.is-android .cal-foot { display: grid; gap: 10px; margin-top: 8px; padding-t
 .mail-html.fluid img { max-width: var(--fit-w); }
 .mail-html.fluid .mail-fit > :is(table, div, center) { margin-left: auto; margin-right: auto; }
 .phone .thread .bubble > .mail-html { margin-left: 4px; margin-right: 4px; }
+
+/* Tablet: większe odstępy i pola dotyku na szerokim układzie */
+html.is-android .layout-wide .list > header, html.is-android .layout-medium .list > header { padding: 10px 14px; }
+html.is-android .rail-btn { font-size: 11px; }
+
+/* Starszy silnik WebView (np. HarmonyOS 4 – odpowiednik Chrome 99–114), który nie zna color-mix() */
+@supports not (color: color-mix(in srgb, red, blue)) {
+  .ai { color: var(--ink); }
+  .tools button:disabled .ai { color: var(--muted); }
+  .compose .primary .ai, .tools .primary .ai, .tb-sbtn.go .ai { color: var(--accent-ink); }
+  .cal-day.weekend { background: var(--line); }
+  .cal-day.holiday { background: rgba(229, 72, 77, .18); }
+  .cal-holcard { background: rgba(229, 72, 77, .1); }
+  .undo-send, .sent-anim { background: var(--panel); }
+  .addr-dot.ok { box-shadow: 0 0 0 3px rgba(46, 158, 95, .25); }
+  .addr-dot.bad { box-shadow: 0 0 0 3px rgba(214, 69, 61, .25); }
+  .toast .small { border-color: currentColor; }
+  .toast .small:hover { background: transparent; text-decoration: underline; }
+}
+/* …i zapytań o rozmiar kontenera: te same układy według szerokości ekranu */
+@supports not (container-type: inline-size) {
+  .tools.cmdbar .tgroup:last-child { margin-left: 0; }
+  @media (max-width: 760px) {
+    .settings-cols { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
+    .settings-tabs { flex-direction: row; overflow-x: auto; overflow-y: hidden; border-right: 0; border-bottom: 1px solid var(--line); padding: 8px; }
+    .set-tab { width: auto; }
+    .set-search { width: 180px; margin: 0 6px 0 0; }
+    .settings-modal .set-title { display: none; }
+    .set-row { grid-template-columns: 1fr; }
+    .set-ctl { justify-content: flex-start; }
+    .set-ctl select { flex: 1; min-width: 0; }
+    .set-card { padding: 12px; }
+  }
+}

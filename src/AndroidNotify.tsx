@@ -78,10 +78,12 @@ export function AndroidBackground({ mode, notify, onMode }: { mode: BgMode; noti
           <button type="button" className="primary" onClick={() => open("battery")}>Zezwól na pracę w tle</button>
         </div>
       )}
-      {active && st?.autostart && (
+      {active && st?.maker && (
         <div className="notify-acts">
-          <button type="button" className="set-tile" onClick={() => open("autostart")}>Autostart…</button>
-          <p className="hint">Na telefonach Xiaomi i Poco włącz też autostart, żeby sprawdzanie ruszało po ponownym uruchomieniu telefonu.</p>
+          <button type="button" className="set-tile" onClick={() => open("autostart")}>{st.maker === "huawei" ? "Uruchamianie aplikacji…" : "Autostart…"}</button>
+          <p className="hint">{st.maker === "huawei"
+            ? "Na urządzeniach Huawei znajdź RustMail na liście, wyłącz zarządzanie automatyczne i zostaw włączone wszystkie trzy przełączniki. Bez tego system zamyka aplikację w tle."
+            : "Na telefonach Xiaomi i Poco włącz też autostart, żeby sprawdzanie ruszało po ponownym uruchomieniu telefonu."}</p>
         </div>
       )}
       {active && st !== null && st.lastAt > 0 && (

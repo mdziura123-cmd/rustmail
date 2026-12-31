@@ -11,8 +11,8 @@ export interface NotifyStatus {
   channel: boolean;
   /** Oszczędzanie baterii wyłączone dla RustMail. */
   battery: boolean;
-  /** Telefon Xiaomi/Poco: osobne ustawienie „Autostart”. */
-  autostart: boolean;
+  /** Producent z osobną listą aplikacji, które mogą działać w tle: xiaomi, huawei albo pusty. */
+  maker: string;
   /** Ostatnie sprawdzenie w tle (ms, 0 = jeszcze nie było) i jego błąd. */
   lastAt: number;
   lastError: string;

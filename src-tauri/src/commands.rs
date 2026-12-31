@@ -1206,8 +1206,8 @@ pub struct NotifyStatus {
     pub channel: bool,
     /// Android nie usypia aplikacji (wyłączone oszczędzanie baterii).
     pub battery: bool,
-    /// Telefon Xiaomi/Poco/Redmi: osobne ustawienie „Autostart”.
-    pub autostart: bool,
+    /// Producent z osobną listą aplikacji, które mogą działać w tle: `xiaomi`, `huawei` albo pusty.
+    pub maker: String,
     /// Ostatnie sprawdzenie w tle (ms, 0 = jeszcze nie było) i jego błąd.
     pub last_at: i64,
     pub last_error: String,

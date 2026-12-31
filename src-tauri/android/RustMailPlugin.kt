@@ -143,21 +143,38 @@ class RustMailPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    private fun maker(): String = when (Build.MANUFACTURER.lowercase()) {
+        "xiaomi" -> "xiaomi"
+        "huawei", "honor" -> "huawei"
+        else -> ""
+    }
+
     @SuppressLint("BatteryLife")
     @Command
     fun bgOpen(invoke: Invoke) {
         val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + activity.packageName))
-        val wanted = if (invoke.parseArgs(WhatArgs::class.java).what == "autostart") {
-            Intent().setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")
+        // Nazwy ekranów różnią się między wersjami systemu, więc próbujemy po kolei; na końcu szczegóły aplikacji.
+        val wanted = if (invoke.parseArgs(WhatArgs::class.java).what != "autostart") {
+            listOf(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + activity.packageName)))
+        } else if (maker() == "huawei") {
+            listOf(
+                "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+                "com.huawei.systemmanager.appcontrol.activity.StartupAppControlActivity",
+                "com.huawei.systemmanager.optimize.process.ProtectActivity"
+            ).map { Intent().setClassName("com.huawei.systemmanager", it) }
         } else {
-            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + activity.packageName))
+            listOf(Intent().setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"))
         }
-        try {
-            activity.startActivity(wanted.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            invoke.resolve()
-        } catch (e: Exception) {
-            openSettings(invoke, details)
+        for (i in wanted) {
+            try {
+                activity.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                invoke.resolve()
+                return
+            } catch (e: Exception) {
+                // następny
+            }
         }
+        openSettings(invoke, details)
     }
 
     @Command
@@ -267,7 +284,7 @@ class RustMailPlugin(private val activity: Activity) : Plugin(activity) {
         r.put("allowed", NotificationManagerCompat.from(activity).areNotificationsEnabled())
         r.put("channel", ch == null || ch.importance != NotificationManager.IMPORTANCE_NONE)
         r.put("battery", Bgs.unrestricted(activity))
-        r.put("autostart", Build.MANUFACTURER.equals("xiaomi", ignoreCase = true))
+        r.put("maker", maker())
         val last = BgFiles(activity).last()
         r.put("lastAt", last.optLong("at", 0))
         r.put("lastError", last.optString("error", ""))
