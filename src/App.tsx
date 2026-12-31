@@ -53,6 +53,7 @@ import { logEvent } from "./eventLog";
 import { listen } from "@tauri-apps/api/event";
 import { dropMarkers } from "./emoji";
 import { IS_ANDROID } from "./platform";
+import { repeat } from "./repeat";
 import { onAndroidBack } from "./androidBack";
 import { syncReminders } from "./androidReminders";
 import type { BgMode } from "./types";
@@ -249,7 +250,7 @@ export default function App() {
   // Blokada kodem: przy uruchomieniu (jeśli kod ustawiono) i po bezczynności.
   const { locked, enabled: lockOn } = useAppLock();
   // Telefon: praca w tle (osobny proces). Przy włączonym kodzie PIN powiadomienia z tła nie pokazują nadawcy i tematu.
-  const [bgMode, setBgMode] = useState<BgMode>(() => { const v = load(LS.bgMode, "instant"); return v === "periodic" || v === "off" ? v : "instant"; });
+  const [bgMode, setBgMode] = useState<BgMode>(() => { const v = load(LS.bgMode, "instant"); return v === "periodic" || v === "hourly" || v === "off" ? v : "instant"; });
   useEffect(() => {
     if (!IS_ANDROID) return;
     // Tuż po starcie z opóźnieniem: uruchomienie drugiego procesu spowalniałoby pokazanie listy.
@@ -274,10 +275,10 @@ export default function App() {
     const touch = () => { lastActivity.current = Date.now(); };
     const evs = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"] as const;
     evs.forEach((e) => window.addEventListener(e, touch, { passive: true }));
-    const t = window.setInterval(() => {
+    const stop = repeat(() => {
       if (appLock.isEnabled() && !appLock.isLocked() && idleExpired(lastActivity.current, Date.now(), lockIdle)) appLock.lock();
     }, 15_000);
-    return () => { evs.forEach((e) => window.removeEventListener(e, touch)); window.clearInterval(t); };
+    return () => { evs.forEach((e) => window.removeEventListener(e, touch)); stop(); };
   }, [lockIdle]);
   useEffect(() => { if (!locked) lastActivity.current = Date.now(); }, [locked]);
   useEffect(() => {
@@ -1067,8 +1068,7 @@ export default function App() {
   useEffect(() => {
     if (!email) return;
     void updateGate.run(pollOnce);
-    const t = window.setInterval(() => void updateGate.run(pollOnce), 60_000);
-    return () => window.clearInterval(t);
+    return repeat(() => void updateGate.run(pollOnce), IS_ANDROID ? 120_000 : 60_000, { catchUp: false });
   }, [email, pollOnce, view, activeOnly]);
   // Konta IMAP (np. WP): filtr spamu i powiadomienia, co minutę (niezależnie od Gmaila).
   const imapRef = useRef(imapAccs);
@@ -1094,8 +1094,9 @@ export default function App() {
     if (!imapKey) return;
     // Pierwsze sprawdzenie chwilę po starcie – najpierw niech wczyta się lista.
     const first = window.setTimeout(() => void updateGate.run(imapPollOnce), startDelay(4000));
-    const t = window.setInterval(() => void updateGate.run(imapPollOnce), 60_000);
-    return () => { window.clearTimeout(first); window.clearInterval(t); };
+    // Telefon: nową pocztę zgłasza sam serwer (IDLE), więc zwykłe sprawdzanie jest tylko zabezpieczeniem.
+    const stop = repeat(() => void updateGate.run(imapPollOnce), IS_ANDROID ? 5 * 60_000 : 60_000, { catchUp: false });
+    return () => { window.clearTimeout(first); stop(); };
   }, [imapKey, imapPollOnce, view, activeOnly]);
   // Gdy okno znika do zasobnika, od razu sprawdź wszystkie konta (potem robi to timer co minutę).
   // Gdy okno wraca (z zasobnika lub po minimalizacji), odśwież otwarty folder, żeby były widoczne nowe wiadomości.
@@ -1105,6 +1106,8 @@ export default function App() {
   // przy otwartym oknie i „tylko aktywne konto” – tylko to, na którym pracujesz; w tle – wszystkie.
   useEffect(() => {
     const apply = () => {
+      // Telefon: po schowaniu aplikacji jej połączenia się zamykają – poczty pilnuje proces w tle.
+      if (IS_ANDROID && windowHidden()) { void api.imapIdleSet([]).catch(() => undefined); return; }
       const accs = imapRef.current.map((a) => a.email);
       const want = bgRef.current.activeOnly && !windowHidden() ? accs.filter((a) => bgRef.current.view === "imap:" + a) : accs;
       void api.imapIdleSet(want).catch(() => undefined);
@@ -1144,6 +1147,7 @@ export default function App() {
     };
     const onVis = () => {
       if (document.visibilityState === "hidden") {
+        if (IS_ANDROID) return;
         void updateGate.run(pollRef.current);
         void updateGate.run(imapPollOnce);
       } else onShow();
@@ -1202,8 +1206,9 @@ export default function App() {
       } catch (e) { logEvent("Odłożone", "Odłożone wiadomości: " + errText(e)); }
     };
     void updateGate.run(tick);
-    const t = window.setInterval(() => void updateGate.run(tick), 30_000);
-    return () => window.clearInterval(t);
+    // Telefon: w ukryciu tylko wtedy, gdy czeka zaplanowana wiadomość.
+    const waiting = async () => (await Promise.all([null, ...imapRef.current.map((a) => a.email)].map((a) => api.scheduleList(a).catch(() => [])))).some((l) => l.length > 0);
+    return repeat(() => void updateGate.run(tick), IS_ANDROID ? 60_000 : 30_000, { keep: waiting });
   }, [email, imapKey, refreshLater, showToast]);
   // Synchronizacja danych lokalnych przez wybrany folder: przy starcie i co 15 minut (jeśli folder jest ustawiony).
   useEffect(() => {
@@ -1216,8 +1221,7 @@ export default function App() {
       } catch (e) { logEvent("Synchronizacja", errText(e)); }
     };
     void updateGate.run(run);
-    const t = window.setInterval(() => void updateGate.run(run), 15 * 60_000);
-    return () => window.clearInterval(t);
+    return repeat(() => void updateGate.run(run), 15 * 60_000);
   }, []);
   // Przypomnienia z kalendarza lokalnego (działają bez względu na to, czy jakieś konto jest zalogowane).
   useEffect(() => {
@@ -1243,8 +1247,7 @@ export default function App() {
       } catch { /* baza może być niedostępna – spróbujemy za chwilę */ }
     };
     void check();
-    const t = window.setInterval(() => void check(), 30_000);
-    return () => window.clearInterval(t);
+    return repeat(() => void check(), 30_000);
   }, [showToast]);
   useEffect(() => {
     if (imapTick > 0 && view !== "gmail") void imap.refresh();
@@ -1269,8 +1272,7 @@ export default function App() {
   }, [loadList, loadDetail]);
   useEffect(() => {
     if (!email) return;
-    const t = window.setInterval(() => void updateGate.run(syncOnce), 60_000);
-    return () => window.clearInterval(t);
+    return repeat(() => void updateGate.run(syncOnce), IS_ANDROID ? 120_000 : 60_000);
   }, [email, syncOnce]);
 
   // ---------- Konto IMAP: zaznaczanie wielu wiadomości i akcje hurtowe ----------

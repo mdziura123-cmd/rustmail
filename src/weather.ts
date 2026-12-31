@@ -1,3 +1,4 @@
+import { repeat } from "./repeat";
 import { useCallback, useEffect, useState } from "react";
 import { api, errText } from "./api";
 
@@ -80,8 +81,7 @@ export function useWeather() {
   useEffect(() => {
     if (lat === undefined || lon === undefined) { setData(null); setErr(null); return; }
     void refresh();
-    const t = window.setInterval(() => void refresh(), 30 * 60_000);
-    return () => window.clearInterval(t);
+    return repeat(() => void refresh(), 30 * 60_000);
   }, [lat, lon, refresh]);
 
   return { pref: active, data, err, loading, refresh };

@@ -16,8 +16,13 @@ import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -27,6 +32,8 @@ import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /*
@@ -43,7 +50,13 @@ object Bg {
 
     @JvmStatic external fun check(config: String): String
 
-    @JvmStatic external fun waitMail(config: String)
+    /** Zwraca powód obudzenia: 0 nic, 1 poczta IMAP, 2 pora na Gmaila, 3 brak połączenia. */
+    @JvmStatic external fun waitMail(config: String): Int
+
+    /** Przerywa czekanie; `network` = sieć się zmieniła, stare połączenia są martwe. */
+    @JvmStatic external fun wake(network: Boolean)
+
+    @JvmStatic external fun close()
 }
 
 /** Pliki wspólne procesu aplikacji i procesu w tle (prywatny katalog aplikacji). */
@@ -66,7 +79,7 @@ class BgFiles(ctx: Context) {
 
     fun config(): JSONObject = json("config.json")
 
-    /** Tryb: instant (stałe działanie), periodic (co ok. 15 minut) albo off. */
+    /** Tryb: instant (stałe działanie), periodic (co ok. 15 minut), hourly (co ok. godzinę) albo off. */
     fun mode(): String {
         val c = config()
         return if (c.optBoolean("notify", false)) c.optString("mode", "off") else "off"
@@ -87,6 +100,16 @@ class BgFiles(ctx: Context) {
     }
 
     fun last(): JSONObject = json("last.json")
+
+    fun mark(error: String) {
+        try {
+            write("last.json", JSONObject().put("at", System.currentTimeMillis()).put("error", error).toString())
+        } catch (e: Exception) {
+            // brak miejsca – trudno
+        }
+    }
+
+    fun sinceLast(): Long = System.currentTimeMillis() - last().optLong("at", 0)
 }
 
 object Notices {
@@ -129,26 +152,24 @@ object Notices {
 /** Jedno sprawdzenie poczty z powiadomieniami. */
 object MailCheck {
     @Synchronized
-    fun run(ctx: Context) {
+    fun run(ctx: Context, scope: String = "") {
         val files = BgFiles(ctx)
         if (files.mode() == "off" || files.visible()) return
         val wake = ctx.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "rustmail:check")
         wake.acquire(120_000)
         try {
-            val out = JSONObject(Bg.check(files.config().toString()))
+            // Seria wiadomości ma dać jedno powiadomienie (telefon nie zaśnie, bo trzyma go blokada wyżej).
+            if (scope == "i") Thread.sleep(1500)
+            val out = JSONObject(Bg.check(files.config().put("scope", scope).toString()))
             val notes = out.optJSONArray("notes") ?: JSONArray()
             for (i in 0 until notes.length()) {
                 val n = notes.getJSONObject(i)
                 Notices.post(ctx, n.optString("title"), n.optString("body"))
             }
             val err = if (out.isNull("error")) "" else out.optString("error")
-            files.write("last.json", JSONObject().put("at", System.currentTimeMillis()).put("error", err).toString())
+            files.mark(err)
         } catch (e: Throwable) {
-            try {
-                files.write("last.json", JSONObject().put("at", System.currentTimeMillis()).put("error", e.message ?: "Błąd").toString())
-            } catch (x: Exception) {
-                // brak miejsca – trudno
-            }
+            files.mark(e.message ?: "Błąd")
         } finally {
             if (wake.isHeld) wake.release()
         }
@@ -162,16 +183,23 @@ object Bgs {
     fun unrestricted(ctx: Context): Boolean =
         ctx.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(ctx.packageName) ?: false
 
+    /** Oszczędzanie baterii włączone przez użytkownika albo mało energii: sprawdzamy rzadko i bez stałego połączenia. */
+    fun saving(ctx: Context): Boolean {
+        if (ctx.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true) return true
+        val b = ctx.getSystemService(BatteryManager::class.java) ?: return false
+        return !b.isCharging && b.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) in 1..15
+    }
+
     fun apply(ctx: Context) {
         val mode = BgFiles(ctx).mode()
         val jobs = ctx.getSystemService(JobScheduler::class.java)
         if (mode == "off") {
             jobs?.cancel(JOB)
-        } else if (jobs != null && jobs.getPendingJob(JOB) == null) {
+        } else if (jobs != null && jobs.getPendingJob(JOB)?.intervalMillis != period(mode)) {
             // Także przy stałym działaniu: gdyby system ubił usługę, poczta i tak zostanie sprawdzona.
             jobs.schedule(
                 JobInfo.Builder(JOB, ComponentName(ctx, MailJob::class.java))
-                    .setPeriodic(15 * 60_000L)
+                    .setPeriodic(period(mode))
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                     .setPersisted(true)
                     .build()
@@ -180,6 +208,8 @@ object Bgs {
         val svc = Intent(ctx, MailService::class.java)
         if (mode == "instant") startService(ctx) else ctx.stopService(svc)
     }
+
+    private fun period(mode: String): Long = if (mode == "hourly") 60 * 60_000L else 15 * 60_000L
 
     /** Android nie zawsze pozwala uruchomić usługę z tła (np. przy włączonym oszczędzaniu baterii). */
     fun startService(ctx: Context) {
@@ -194,10 +224,24 @@ object Bgs {
 class MailJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         Thread {
-            MailCheck.run(applicationContext)
-            if (!MailService.running && BgFiles(applicationContext).mode() == "instant" && Bgs.unrestricted(applicationContext)) {
-                Bgs.startService(applicationContext)
+            val ctx = applicationContext
+            val files = BgFiles(ctx)
+            val hour = files.sinceLast() > 45 * 60_000L
+            val saving = Bgs.saving(ctx)
+            val live = MailService.running && !saving
+            // Stałe połączenie samo zgłasza pocztę – tu tylko pilnujemy, czy nie utknęło. Przy oszczędzaniu baterii co godzinę.
+            if (hour || (!live && !saving)) {
+                MailCheck.run(ctx)
+                if (live) MailService.kick(true)
             }
+            if (!live) {
+                try {
+                    Bg.close()
+                } catch (e: Throwable) {
+                    // połączenie zamknie serwer
+                }
+            }
+            if (!MailService.running && files.mode() == "instant" && Bgs.unrestricted(ctx)) Bgs.startService(ctx)
             jobFinished(params, false)
         }.start()
         return true
@@ -211,6 +255,66 @@ class MailService : Service() {
     companion object {
         @Volatile var running = false
         private val generation = AtomicInteger(0)
+        private val signal = Semaphore(0)
+
+        /** Budzi pętlę: zmiana ustawień, sieci, zasilania albo schowanie aplikacji. */
+        fun kick(network: Boolean) {
+            signal.release()
+            try {
+                Bg.wake(network)
+            } catch (e: Throwable) {
+                // biblioteka jeszcze niezaładowana – pętla i tak ruszy
+            }
+        }
+
+        /** Czeka bez pracy procesora, aż coś się zmieni albo minie czas. */
+        private fun park(ms: Long) {
+            signal.tryAcquire(ms, TimeUnit.MILLISECONDS)
+            signal.drainPermits()
+        }
+    }
+
+    @Volatile private var network: Network? = null
+    private var transport = -1
+    private val netWatch = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(n: Network) {
+            val changed = network != n
+            network = n
+            if (changed) kick(true)
+        }
+
+        // Przy VPN (np. Tailscale) sieć zostaje ta sama, a zmienia się to, co pod nią: Wi-Fi albo komórka.
+        override fun onCapabilitiesChanged(n: Network, c: NetworkCapabilities) {
+            val now = (if (c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) 1 else 0) +
+                (if (c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) 2 else 0)
+            val changed = n == network && transport >= 0 && transport != now && now != 0
+            if (now != 0) transport = now
+            if (changed) kick(true)
+        }
+
+        override fun onLost(n: Network) {
+            if (network == n) network = null
+        }
+    }
+    private val powerWatch = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) = kick(false)
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        val cm = getSystemService(ConnectivityManager::class.java)
+        network = cm?.activeNetwork
+        try {
+            cm?.registerDefaultNetworkCallback(netWatch)
+        } catch (e: Exception) {
+            // bez zgłoszeń o sieci zostaje ponawianie co jakiś czas
+        }
+        val f = IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+        f.addAction(Intent.ACTION_BATTERY_LOW)
+        f.addAction(Intent.ACTION_BATTERY_OKAY)
+        f.addAction(Intent.ACTION_POWER_CONNECTED)
+        f.addAction(Intent.ACTION_POWER_DISCONNECTED)
+        ContextCompat.registerReceiver(this, powerWatch, f, ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
     private var mine = 0
@@ -238,6 +342,9 @@ class MailService : Service() {
             mine = generation.incrementAndGet()
             val gen = mine
             Thread({ loop(gen) }, "rustmail-idle").start()
+        } else {
+            // Ponowne wywołanie: aplikacja została schowana albo zmieniły się ustawienia.
+            signal.release()
         }
         return START_STICKY
     }
@@ -245,28 +352,75 @@ class MailService : Service() {
     private fun loop(gen: Int) {
         val ctx = applicationContext
         val files = BgFiles(ctx)
+        var check = true
+        var scope = ""
         while (generation.get() == gen) {
             if (files.mode() != "instant") {
                 stopSelf()
-                return
+                break
             }
             if (files.visible()) {
-                Thread.sleep(3000)
+                // Poczty pilnuje aplikacja; schowanie jej budzi tę pętlę (Bgs.startService).
+                park(5 * 60_000L)
+                check = true
+                scope = ""
                 continue
             }
-            MailCheck.run(ctx)
-            try {
+            if (Bgs.saving(ctx)) {
+                // Bez stałego połączenia; co ok. godzinę sprawdza MailJob.
+                closeQuietly()
+                park(6 * 60 * 60_000L)
+                check = true
+                scope = ""
+                continue
+            }
+            if (network == null) {
+                park(30 * 60_000L)
+                continue
+            }
+            if (check) MailCheck.run(ctx, scope)
+            val why = try {
                 Bg.waitMail(files.config().toString())
             } catch (e: Throwable) {
                 Thread.sleep(120_000)
+                3
             }
+            check = why != 0
+            scope = when (why) {
+                1 -> "i"
+                2 -> "g"
+                else -> ""
+            }
+            // Spokojne odnowienie połączenia też znaczy, że poczta jest sprawdzona.
+            if (why == 0 && signal.availablePermits() == 0) files.mark("")
+            signal.drainPermits()
+        }
+        if (generation.get() != gen || !running) closeQuietly()
+    }
+
+    private fun closeQuietly() {
+        try {
+            Bg.close()
+        } catch (e: Throwable) {
+            // połączenie zamknie serwer
         }
     }
 
     override fun onDestroy() {
-        // Stary wątek kończy się sam po powrocie z oczekiwania.
         if (mine != 0) generation.incrementAndGet()
         running = false
+        try {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(netWatch)
+        } catch (e: Exception) {
+            // nie było zarejestrowane
+        }
+        try {
+            unregisterReceiver(powerWatch)
+        } catch (e: Exception) {
+            // nie było zarejestrowane
+        }
+        // Pętla kończy się od razu i zamyka połączenia.
+        kick(false)
         super.onDestroy()
     }
 }

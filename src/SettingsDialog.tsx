@@ -432,7 +432,7 @@ export function SettingsDialog(p: Props) {
                 </Card>
                 <Card title="Gdy aplikacja jest otwarta">
                   <Check checked={p.activeOnly} onChange={p.onActiveOnly}>Sprawdzaj tylko konto, na którym pracuję</Check>
-                  <p className="hint">Poczta jest sprawdzana co minutę.</p>
+                  <p className="hint">Konta IMAP (np. WP) same zgłaszają nową pocztę, Gmail jest sprawdzany co 2 minuty.</p>
                 </Card>
               </>
             )}

@@ -928,3 +928,6 @@ html.is-android .rail-btn { font-size: 11px; }
     .set-card { padding: 12px; }
   }
 }
+
+/* Telefon: ciągłe animacje ozdobne wymuszałyby odświeżanie ekranu (bateria) */
+html.is-android :is(.wx-sun, .wx-moon, .wx-cloud, .wx-fog, .wx-rain, .wx-snow, .wx-storm, .cal-dot, .cal-day.today > span:first-child) { animation: none; }

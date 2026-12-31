@@ -6,7 +6,11 @@
 use std::{
     collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering},
+        Mutex, OnceLock,
+    },
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -24,6 +28,9 @@ pub struct Cfg {
     pub config_dir: String,
     pub notify: bool,
     pub content: bool,
+    /// Co sprawdzić: `i` = konta IMAP, `g` = Gmail, puste = wszystko.
+    #[serde(default)]
+    pub scope: String,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -58,6 +65,13 @@ fn shared_new(dir: &Path, key: &str, ids: &[String]) -> std::io::Result<Option<V
     all.insert(key.to_string(), seen.unwrap_or_default());
     crate::privfs::write_private(&path, &serde_json::to_vec(&all)?).map_err(std::io::Error::other)?;
     Ok(if first { None } else { Some(new) })
+}
+
+/// Czy wszystkie `ids` były już widziane przy poprzednim sprawdzeniu.
+fn nothing_new(dir: &Path, key: &str, ids: &[String]) -> bool {
+    let all: BTreeMap<String, HashSet<String>> =
+        std::fs::read(dir.join("seen.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    all.get(key).is_some_and(|seen| ids.iter().all(|i| seen.contains(i)))
 }
 
 fn app_dir() -> &'static Mutex<Option<(PathBuf, bool)>> {
@@ -142,9 +156,13 @@ async fn imap_mails(account: &str) -> Result<Vec<Mail>, String> {
         .collect())
 }
 
-async fn gmail_mails(email: &str, cfg: &Cfg, blocked: &blocklist::Rules) -> Result<Vec<Mail>, String> {
+fn gmail_state() -> &'static auth::AppState {
     static STATE: OnceLock<auth::AppState> = OnceLock::new();
-    let state = STATE.get_or_init(auth::AppState::new);
+    STATE.get_or_init(auth::AppState::new)
+}
+
+async fn gmail_mails(email: &str, cfg: &Cfg, blocked: &blocklist::Rules) -> Result<Vec<Mail>, String> {
+    let state = gmail_state();
     let safe = dismissed::load(&Path::new(&cfg.config_dir).join("dismissed.txt"));
     let page = gmail::list_threads(state, "unread", None, email, &gmail::Filters { dismissed: &safe, rules: blocked }).await?;
     Ok(page
@@ -188,13 +206,22 @@ pub async fn check(cfg: &Cfg) -> Report {
         store,
     };
     let mut found: Vec<(String, String, Result<Vec<Mail>, String>)> = Vec::new();
-    for a in imap_io::imap_accounts().unwrap_or_default() {
+    let imap = if cfg.scope == "g" { Vec::new() } else { imap_io::imap_accounts().unwrap_or_default() };
+    for a in imap {
         let r = imap_mails(&a.email).await;
         found.push((format!("i:{}", a.email), a.email, r));
     }
-    if let Ok(Some(email)) = secrets::get(auth::KEY_EMAIL) {
-        let r = gmail_mails(&email, cfg, &f.blocked).await;
-        found.push((format!("g:{email}"), email, r));
+    if let (true, Ok(Some(email))) = (cfg.scope != "i", secrets::get(auth::KEY_EMAIL)) {
+        let key = format!("g:{email}");
+        // Najpierw jedno małe zapytanie o same identyfikatory; szczegóły tylko, gdy jest coś nowego.
+        match gmail::unread_ids(gmail_state()).await {
+            Ok(ids) if nothing_new(Path::new(&cfg.dir), &key, &ids) => {}
+            Ok(_) => {
+                let r = gmail_mails(&email, cfg, &f.blocked).await;
+                found.push((key, email, r));
+            }
+            Err(e) => found.push((key, email, Err(e))),
+        }
     }
     for (key, account, res) in found {
         match res {
@@ -212,30 +239,97 @@ pub async fn check(cfg: &Cfg) -> Report {
     rep
 }
 
-/// Czeka, aż serwer zgłosi nową pocztę albo minie czas na zwykłe sprawdzenie.
-pub async fn wait(cfg: &Cfg) {
-    use std::time::Duration;
+/// Po co obudziło się oczekiwanie (wartości zna też `Background.kt`).
+pub const WOKE_NOTHING: i32 = 0;
+pub const WOKE_IMAP: i32 = 1;
+pub const WOKE_GMAIL: i32 = 2;
+/// Brak połączenia z żadnym kontem – sprawdzić wszystko, żeby pokazać błąd.
+pub const WOKE_RETRY: i32 = 3;
+
+static WAKE: tokio::sync::Notify = tokio::sync::Notify::const_new();
+static NETWORK_CHANGED: AtomicBool = AtomicBool::new(false);
+static FAILS: AtomicU32 = AtomicU32::new(0);
+
+/// Przerywa oczekiwanie. `network`: sieć się zmieniła, więc stare połączenia są martwe.
+pub fn wake(network: bool) {
+    if network {
+        NETWORK_CHANGED.store(true, Ordering::SeqCst);
+        FAILS.store(0, Ordering::SeqCst);
+        imap_io::bg_forget();
+    }
+    WAKE.notify_one();
+}
+
+/// Przerwa po nieudanych połączeniach: 2, 4, 8, najwyżej 15 minut.
+fn backoff(fails: u32) -> Duration {
+    Duration::from_secs(60 * (2u64 << fails.min(4)).min(15))
+}
+
+/// Czeka na zgłoszenie nowej poczty. Między zgłoszeniami nic nie jest sprawdzane: jedno otwarte połączenie na konto,
+/// odnawiane co ok. 24 minuty (serwery zamykają bezczynne po 30). Gmail nie zgłasza poczty sam, więc co 10 minut.
+pub async fn wait(cfg: &Cfg) -> i32 {
     prepare_secrets(cfg);
     let accounts = imap_io::imap_accounts().unwrap_or_default();
-    // Gmail nie zgłasza poczty sam, więc przy koncie Gmail sprawdzamy częściej.
     let has_gmail = matches!(secrets::get(auth::KEY_EMAIL), Ok(Some(_)));
-    let max = Duration::from_secs(if has_gmail { 3 * 60 } else { 14 * 60 });
+    let max = Duration::from_secs(if has_gmail { 10 * 60 } else { 24 * 60 });
+    let timeout_code = if has_gmail { WOKE_GMAIL } else { WOKE_NOTHING };
+    let (stop, stopped) = tokio::sync::watch::channel(false);
     let mut set = tokio::task::JoinSet::new();
+    let count = accounts.len();
     for a in accounts {
-        set.spawn(async move { imap_io::bg_idle(&a.email, max).await });
+        let stopped = stopped.clone();
+        set.spawn(async move { imap_io::bg_idle(&a.email, max + Duration::from_secs(60), stopped).await });
     }
-    let waiting = async {
+    let deadline = tokio::time::sleep(max);
+    tokio::pin!(deadline);
+    let mut failed = 0;
+    let mut code = loop {
+        tokio::select! {
+            _ = &mut deadline => break timeout_code,
+            _ = WAKE.notified() => break WOKE_NOTHING,
+            r = set.join_next(), if !set.is_empty() => match r {
+                Some(Ok(Ok(true))) => break WOKE_IMAP,
+                Some(Ok(Ok(false))) => {}
+                _ => {
+                    failed += 1;
+                    if failed == count && !has_gmail {
+                        let pause = backoff(FAILS.fetch_add(1, Ordering::SeqCst));
+                        tokio::select! {
+                            _ = tokio::time::sleep(pause) => {}
+                            _ = WAKE.notified() => {}
+                        }
+                        NETWORK_CHANGED.store(false, Ordering::SeqCst);
+                        return WOKE_RETRY;
+                    }
+                    // Reszta kont czeka dalej, a to spróbujemy połączyć najpóźniej za kwadrans.
+                    let soon = tokio::time::Instant::now() + backoff(4);
+                    if soon < deadline.deadline() {
+                        deadline.as_mut().reset(soon);
+                    }
+                }
+            },
+        }
+    };
+    if failed < count {
+        FAILS.store(0, Ordering::SeqCst);
+    }
+    if NETWORK_CHANGED.swap(false, Ordering::SeqCst) {
+        set.abort_all();
+        while set.join_next().await.is_some() {}
+        imap_io::bg_forget();
+        return code;
+    }
+    // Pozostałe konta kończą IDLE poprawnie i zostawiają otwarte połączenia na następny raz.
+    let _ = stop.send(true);
+    let _ = tokio::time::timeout(Duration::from_secs(10), async {
         while let Some(r) = set.join_next().await {
-            if let Ok(Ok(true)) = r {
-                // Krótka przerwa, żeby seria wiadomości dała jedno powiadomienie.
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                return;
+            if matches!(r, Ok(Ok(true))) {
+                code = WOKE_IMAP;
             }
         }
-        // Wszystkie połączenia padły (np. brak sieci) albo serwery nie mają IDLE: następna próba za chwilę.
-        tokio::time::sleep(Duration::from_secs(120)).await;
-    };
-    let _ = tokio::time::timeout(max, waiting).await;
+    })
+    .await;
+    code
 }
 
 // ---------- wejście z Kotlina ----------
@@ -245,7 +339,7 @@ mod jni_entry {
     use super::{check, wait, Cfg, Report};
     use jni::{
         objects::{JClass, JString},
-        sys::jstring,
+        sys::{jboolean, jint, jstring},
         JNIEnv,
     };
     use std::{sync::OnceLock, time::Duration};
@@ -277,12 +371,26 @@ mod jni_entry {
     }
 
     #[no_mangle]
-    pub extern "system" fn Java_pl_rustmail_app_Bg_waitMail(mut env: JNIEnv, _c: JClass, s: JString) {
+    pub extern "system" fn Java_pl_rustmail_app_Bg_waitMail(mut env: JNIEnv, _c: JClass, s: JString) -> jint {
         let c = cfg(&mut env, &s);
-        let _ = std::panic::catch_unwind(|| match c {
+        std::panic::catch_unwind(|| match c {
             Some(c) => rt().block_on(wait(&c)),
-            None => std::thread::sleep(Duration::from_secs(120)),
-        });
+            None => {
+                std::thread::sleep(Duration::from_secs(120));
+                super::WOKE_RETRY
+            }
+        })
+        .unwrap_or(super::WOKE_RETRY)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_pl_rustmail_app_Bg_wake(_env: JNIEnv, _c: JClass, network: jboolean) {
+        let _ = std::panic::catch_unwind(|| super::wake(network != 0));
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_pl_rustmail_app_Bg_close(_env: JNIEnv, _c: JClass) {
+        let _ = std::panic::catch_unwind(|| rt().block_on(crate::imap_io::bg_close()));
     }
 }
 
@@ -347,5 +455,20 @@ mod tests {
         assert!(build(&m, &v(&["2", "3"]), &f, true, now).is_none());
         f.rules = vec![rules::Rule { id: 1, field: "from".into(), needle: "ala@x.pl".into(), action: "archive".into() }];
         assert!(build(&m, &v(&["1"]), &f, true, now).is_none());
+    }
+
+    #[test]
+    fn gmail_details_only_when_something_is_new() {
+        let d = tmp("ids");
+        assert!(!nothing_new(&d, "g:a", &v(&["1"])));
+        shared_new(&d, "g:a", &v(&["1", "2"])).unwrap();
+        assert!(nothing_new(&d, "g:a", &v(&["2"])));
+        assert!(!nothing_new(&d, "g:a", &v(&["2", "3"])));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn retry_pause_grows_to_quarter() {
+        assert_eq!([0, 1, 2, 3, 4, 40].map(|n| backoff(n).as_secs() / 60), [2, 4, 8, 15, 15, 15]);
     }
 }

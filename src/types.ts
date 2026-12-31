@@ -19,7 +19,7 @@ export interface NotifyStatus {
 }
 
 /** Android: praca w tle – od razu (stałe połączenie), co ok. 15 minut albo wyłączona. */
-export type BgMode = "instant" | "periodic" | "off";
+export type BgMode = "instant" | "periodic" | "hourly" | "off";
 
 export interface AuthStatus {
   configured: boolean;

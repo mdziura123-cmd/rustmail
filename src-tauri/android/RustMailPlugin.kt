@@ -90,7 +90,12 @@ class RustMailPlugin(private val activity: Activity) : Plugin(activity) {
             // Znacznik „aplikacja jest na ekranie”: wtedy powiadamia sama, a proces w tle czeka.
             (activity as? LifecycleOwner)?.lifecycle?.addObserver(object : DefaultLifecycleObserver {
                 override fun onResume(owner: LifecycleOwner) = BgFiles(activity).setVisible(true)
-                override fun onPause(owner: LifecycleOwner) = BgFiles(activity).setVisible(false)
+                override fun onPause(owner: LifecycleOwner) {
+                    val f = BgFiles(activity)
+                    f.setVisible(false)
+                    // Od teraz poczty pilnuje proces w tle.
+                    if (f.mode() == "instant") Bgs.startService(activity)
+                }
             })
         }
         // Android 13+: powiadomienia wymagają zgody – pytamy raz, przy pierwszym uruchomieniu.

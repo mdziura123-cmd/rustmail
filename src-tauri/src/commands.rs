@@ -1213,10 +1213,10 @@ pub struct NotifyStatus {
     pub last_error: String,
 }
 
-/// Telefon: tryb pracy w tle (`instant` | `periodic` | `off`) i co pokazywać w powiadomieniach.
+/// Telefon: tryb pracy w tle (`instant` | `periodic` | `hourly` | `off`) i co pokazywać w powiadomieniach.
 #[tauri::command]
 pub async fn bg_configure(app: AppHandle, mode: String, notify: bool, content: bool) -> Result<(), String> {
-    if !["instant", "periodic", "off"].contains(&mode.as_str()) {
+    if !["instant", "periodic", "hourly", "off"].contains(&mode.as_str()) {
         return Err("Nieznany tryb pracy w tle.".to_string());
     }
     #[cfg(target_os = "android")]

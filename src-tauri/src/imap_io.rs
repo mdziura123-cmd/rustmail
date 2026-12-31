@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use mailparse::{DispositionType, MailHeaderMap, ParsedMail};
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::pki_types::ServerName;
@@ -109,9 +109,11 @@ struct Reply {
 }
 
 struct Conn {
-    r: BufReader<ReadHalf<TlsStream<TcpStream>>>,
-    w: WriteHalf<TlsStream<TcpStream>>,
+    r: BufReader<Box<dyn AsyncRead + Send + Unpin>>,
+    w: Box<dyn AsyncWrite + Send + Unpin>,
     n: u32,
+    /// Serwer zgłosił nową wiadomość przy okazji innego polecenia (nie w trakcie IDLE).
+    news: bool,
 }
 
 impl Conn {
@@ -161,6 +163,7 @@ impl Conn {
             if r.head.starts_with('+') {
                 continue;
             }
+            self.news |= p::idle_signals_new(&r.head.to_ascii_uppercase());
             untagged.push(r);
         }
     }
@@ -221,6 +224,13 @@ impl Conn {
     /// IMAP IDLE: serwer sam zgłasza zmiany w wybranym folderze. Czeka najwyżej `max`; zwraca `true`,
     /// gdy przyszła nowa wiadomość (EXISTS/RECENT). Na koniec zawsze kończy IDLE poleceniem DONE.
     async fn idle_wait(&mut self, max: Duration) -> Result<bool, String> {
+        self.idle_until(max, None).await
+    }
+
+    /// Jak `idle_wait`, ale kończy też (poprawnie, poleceniem DONE) po sygnale `stop` – połączenie zostaje do użycia.
+    async fn idle_until(&mut self, max: Duration, mut stop: Option<tokio::sync::watch::Receiver<bool>>) -> Result<bool, String> {
+        // Zgłoszenie mogło przyjść w trakcie poprzedniego polecenia (np. pobierania listy).
+        let mut news = std::mem::take(&mut self.news);
         self.n += 1;
         let tag = format!("A{:04}", self.n);
         let done_prefix = format!("{tag} ");
@@ -233,16 +243,29 @@ impl Conn {
             if r.head.starts_with(&done_prefix) {
                 return Err("Serwer odrzucił tryb IDLE.".to_string());
             }
+            // Poczta, która przyszła od ostatniego polecenia, bywa zgłaszana jeszcze przed potwierdzeniem IDLE.
+            news |= p::idle_signals_new(&r.head.to_ascii_uppercase());
         }
         let deadline = tokio::time::Instant::now() + max;
-        let mut news = false;
-        loop {
+        while !news {
             let left = deadline.saturating_duration_since(tokio::time::Instant::now());
             if left.is_zero() {
                 break;
             }
             let mut buf: Vec<u8> = Vec::new();
-            match tokio::time::timeout(left, self.r.read_until(b'\n', &mut buf)).await {
+            let stopped = async {
+                match stop.as_mut() {
+                    Some(s) => {
+                        let _ = s.wait_for(|v| *v).await;
+                    }
+                    None => std::future::pending().await,
+                }
+            };
+            let got = tokio::select! {
+                r = tokio::time::timeout(left, self.r.read_until(b'\n', &mut buf)) => r,
+                _ = stopped => break,
+            };
+            match got {
                 Err(_) => break,
                 Ok(Err(e)) => return Err(format!("Odczyt z serwera: {e}")),
                 Ok(Ok(0)) => return Err("Serwer zamknął połączenie.".to_string()),
@@ -259,8 +282,8 @@ impl Conn {
             }
         }
         self.send(b"DONE\r\n").await?;
-        let _ = self.collect(&tag).await?;
-        Ok(news)
+        self.collect(&tag).await?;
+        Ok(std::mem::take(&mut self.news) || news)
     }
 
     /// Wylogowanie w tle: wynik polecenia jest już znany, więc ekran nie czeka na pożegnanie z serwerem.
@@ -272,6 +295,8 @@ impl Conn {
 
     async fn select(&mut self, folder: &str) -> Result<u32, String> {
         let r = self.ok(&format!("SELECT {}", p::quote(folder)?)).await?;
+        // EXISTS w odpowiedzi na SELECT to stan skrzynki, a nie nowa wiadomość.
+        self.news = false;
         Ok(r.untagged.iter().filter_map(|u| p::parse_exists(&u.head)).last().unwrap_or(0))
     }
 }
@@ -295,7 +320,7 @@ async fn tls_connect(host: &str, port: u16) -> Result<TlsStream<TcpStream>, Stri
 async fn open(c: &Creds) -> Result<Conn, String> {
     let tls = tls_connect(&c.host, 993).await?;
     let (r, w) = tokio::io::split(tls);
-    let mut conn = Conn { r: BufReader::new(r), w, n: 0 };
+    let mut conn = Conn { r: BufReader::new(Box::new(r)), w: Box::new(w), n: 0, news: false };
     let greet = conn.read_resp().await?;
     if !(greet.head.starts_with("* OK") || greet.head.starts_with("* PREAUTH")) {
         return Err("Serwer nie odpowiedział jak serwer IMAP.".to_string());
@@ -1826,6 +1851,10 @@ fn idle_wanted() -> &'static std::sync::Mutex<Vec<String>> {
     static W: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> = std::sync::OnceLock::new();
     W.get_or_init(|| std::sync::Mutex::new(Vec::new()))
 }
+fn idle_changed() -> &'static tokio::sync::Notify {
+    static N: tokio::sync::Notify = tokio::sync::Notify::const_new();
+    &N
+}
 static IDLE_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Ustawia konta, dla których działa IDLE (pusta lista wyłącza). Pierwsze wywołanie uruchamia nadzorcę.
@@ -1838,6 +1867,7 @@ pub fn imap_idle_set(app: tauri::AppHandle, accounts: Vec<String>) {
     if let Ok(mut w) = idle_wanted().lock() {
         *w = want;
     }
+    idle_changed().notify_one();
     if !IDLE_STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         tauri::async_runtime::spawn(idle_supervisor(app));
     }
@@ -1860,7 +1890,8 @@ async fn idle_supervisor(app: tauri::AppHandle) {
                 running.insert(a.clone(), tauri::async_runtime::spawn(idle_account(app.clone(), a.clone())));
             }
         }
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        // Bez zegara: nadzorca budzi się tylko po zmianie listy kont.
+        idle_changed().notified().await;
     }
 }
 
@@ -1912,41 +1943,172 @@ fn bg_totals() -> &'static std::sync::Mutex<std::collections::HashMap<String, u3
     T.get_or_init(Default::default)
 }
 
-async fn bg_inbox(conn: &mut Conn) -> Result<String, String> {
-    let folders = list_folders(conn).await?;
-    Ok(folders.iter().find(|f| f.role == "inbox").map(|f| f.name.clone()).unwrap_or_else(|| "INBOX".to_string()))
+/// Połączenie z wybraną skrzynką odbiorczą, używane ponownie: nowe logowanie (TLS, hasło, foldery) kosztuje
+/// najwięcej transferu i baterii.
+struct BgConn {
+    conn: Conn,
+    inbox: String,
+    idle: bool,
+}
+
+fn bg_pool() -> &'static std::sync::Mutex<std::collections::HashMap<String, BgConn>> {
+    static P: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, BgConn>>> = std::sync::OnceLock::new();
+    P.get_or_init(Default::default)
+}
+
+fn bg_take(account: &str) -> Option<BgConn> {
+    bg_pool().lock().ok()?.remove(account)
+}
+
+fn bg_put(account: &str, c: BgConn) {
+    if let Ok(mut p) = bg_pool().lock() {
+        p.insert(account.to_string(), c);
+    }
+}
+
+/// Zapomina otwarte połączenia (po zmianie sieci są już martwe).
+pub fn bg_forget() {
+    if let Ok(mut p) = bg_pool().lock() {
+        p.clear();
+    }
+}
+
+/// Zamyka połączenia z pożegnaniem (koniec stałej pracy w tle).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub async fn bg_close() {
+    let list: Vec<BgConn> = bg_pool().lock().map(|mut p| p.drain().map(|(_, c)| c).collect()).unwrap_or_default();
+    for mut c in list {
+        let _ = tokio::time::timeout(Duration::from_secs(3), c.conn.cmd("LOGOUT")).await;
+    }
+}
+
+async fn bg_connect(account: &str) -> Result<BgConn, String> {
+    let creds = load(account)?;
+    let mut conn = open(&creds).await?;
+    let caps = conn.ok("CAPABILITY").await?;
+    let idle = caps.untagged.iter().any(|u| p::has_capability(&u.head, "IDLE"));
+    let folders = list_folders(&mut conn).await?;
+    let inbox = folders.iter().find(|f| f.role == "inbox").map(|f| f.name.clone()).unwrap_or_else(|| "INBOX".to_string());
+    Ok(BgConn { conn, inbox, idle })
+}
+
+fn bg_seen_total(account: &str, total: u32) -> Option<u32> {
+    bg_totals().lock().ok().and_then(|mut t| t.insert(account.to_string(), total))
 }
 
 /// Nieprzeczytane z pierwszej strony skrzynki odbiorczej.
 pub async fn bg_unread(account: &str) -> Result<Vec<Row>, String> {
-    let creds = load(account)?;
-    let mut conn = open(&creds).await?;
-    let res = async {
-        let inbox = bg_inbox(&mut conn).await?;
-        list_inner(&mut conn, &inbox, 0).await
-    }
-    .await;
-    conn.bye().await;
-    let page = res?;
-    if let Ok(mut t) = bg_totals().lock() {
-        t.insert(account.to_string(), page.total);
-    }
+    let page = {
+        let reused = match bg_take(account) {
+            Some(mut c) => list_inner(&mut c.conn, &c.inbox, 0).await.ok().map(|p| (c, p)),
+            None => None,
+        };
+        // Zapamiętane połączenie mogło paść w międzyczasie – wtedy jedno nowe.
+        let (c, page) = match reused {
+            Some(x) => x,
+            None => {
+                let mut c = bg_connect(account).await?;
+                let page = list_inner(&mut c.conn, &c.inbox, 0).await?;
+                (c, page)
+            }
+        };
+        bg_put(account, c);
+        page
+    };
+    bg_seen_total(account, page.total);
     Ok(page.rows.into_iter().filter(|r| r.unread).collect())
 }
 
-/// Czeka na zgłoszenie nowej poczty (IDLE). `Ok(true)` = coś przyszło, `Ok(false)` = minął czas.
-pub async fn bg_idle(account: &str, max: Duration) -> Result<bool, String> {
-    let creds = load(account)?;
-    let mut conn = open(&creds).await?;
-    let caps = conn.ok("CAPABILITY").await?;
-    if !caps.untagged.iter().any(|u| p::has_capability(&u.head, "IDLE")) {
-        conn.bye().await;
-        return Err("Serwer nie obsługuje IDLE.".to_string());
+/// Czeka na zgłoszenie nowej poczty (IDLE). `Ok(true)` = coś przyszło, `Ok(false)` = minął czas albo przyszedł `stop`.
+pub async fn bg_idle(account: &str, max: Duration, stop: tokio::sync::watch::Receiver<bool>) -> Result<bool, String> {
+    let started = tokio::time::Instant::now();
+    let mut reused = bg_take(account);
+    loop {
+        let old = reused.is_some();
+        let (mut c, missed) = match reused.take() {
+            Some(c) => (c, false),
+            None => {
+                let mut c = bg_connect(account).await?;
+                let total = c.conn.select(&c.inbox).await?;
+                // Więcej wiadomości niż przy ostatnim sprawdzeniu: coś przyszło, gdy nie było połączenia.
+                let missed = bg_seen_total(account, total).is_some_and(|b| total > b);
+                (c, missed)
+            }
+        };
+        if !c.idle {
+            c.conn.bye().await;
+            return Err("Serwer nie obsługuje IDLE.".to_string());
+        }
+        if missed {
+            bg_put(account, c);
+            return Ok(true);
+        }
+        let since = tokio::time::Instant::now();
+        match c.conn.idle_until(max.saturating_sub(started.elapsed()), Some(stop.clone())).await {
+            Ok(news) => {
+                bg_put(account, c);
+                return Ok(news);
+            }
+            // Serwer zamknął działające połączenie (zwykłe po dłuższej ciszy) – łączymy się od nowa bez czekania.
+            Err(_) if (old || since.elapsed() > Duration::from_secs(60)) && !*stop.borrow() => {}
+            Err(e) => return Err(e),
+        }
     }
-    let inbox = bg_inbox(&mut conn).await?;
-    let total = conn.select(&inbox).await?;
-    let before = bg_totals().lock().ok().and_then(|t| t.get(account).copied());
-    let news = before.map_or(false, |b| total > b) || conn.idle_wait(max).await?;
-    conn.bye().await;
-    Ok(news)
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+
+    /// Serwer z podanymi odpowiedziami: po każdej odebranej linii wysyła następną porcję.
+    fn server(replies: Vec<&'static str>) -> (Conn, tokio::task::JoinHandle<Vec<String>>) {
+        let (a, b) = tokio::io::duplex(4096);
+        let (r, w) = tokio::io::split(a);
+        let conn = Conn { r: BufReader::new(Box::new(r)), w: Box::new(w), n: 0, news: false };
+        let job = tokio::spawn(async move {
+            let (r, mut w) = tokio::io::split(b);
+            let mut r = BufReader::new(r);
+            let mut got = Vec::new();
+            for reply in replies {
+                let mut l = String::new();
+                r.read_line(&mut l).await.unwrap();
+                got.push(l.trim().to_string());
+                w.write_all(reply.as_bytes()).await.unwrap();
+            }
+            got
+        });
+        (conn, job)
+    }
+
+    const LONG: Duration = Duration::from_secs(20);
+
+    #[tokio::test]
+    async fn stop_ends_idle_cleanly_and_connection_is_reusable() {
+        let (mut c, job) = server(vec!["+ idling\r\n", "A0001 OK\r\n", "* 5 EXISTS\r\nA0002 OK\r\n", "+ idling\r\n* 6 EXISTS\r\n", "A0003 OK\r\n"]);
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let _ = tx.send(true);
+            std::future::pending::<()>().await;
+        });
+        assert!(!c.idle_until(LONG, Some(rx)).await.unwrap());
+        assert_eq!(c.select("INBOX").await.unwrap(), 5);
+        assert!(c.idle_until(LONG, None).await.unwrap());
+        assert_eq!(job.await.unwrap(), ["A0001 IDLE", "DONE", "A0002 SELECT \"INBOX\"", "A0003 IDLE", "DONE"]);
+    }
+
+    #[tokio::test]
+    async fn mail_announced_during_another_command_is_not_lost() {
+        let (mut c, _job) = server(vec!["* 7 EXISTS\r\nA0001 OK\r\n", "+ idling\r\n", "A0002 OK\r\n", "+ idling\r\n", "A0003 OK\r\n"]);
+        c.cmd("NOOP").await.unwrap();
+        assert!(c.idle_until(LONG, None).await.unwrap());
+        // Zgłoszone raz – następne czekanie jest już spokojne.
+        assert!(!c.idle_until(Duration::from_millis(50), None).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn closed_connection_is_an_error() {
+        let (mut c, _job) = server(vec!["+ idling\r\n"]);
+        assert!(c.idle_until(LONG, None).await.is_err());
+    }
 }

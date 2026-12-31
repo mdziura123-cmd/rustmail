@@ -404,6 +404,30 @@ pub async fn list_threads(
     Ok(ThreadPage { threads, next_page_token: next, offline: false })
 }
 
+/// Same identyfikatory nieprzeczytanych rozmów z pierwszej strony – jedno małe zapytanie (sprawdzanie w tle).
+pub async fn unread_ids(state: &AppState) -> Result<Vec<String>, String> {
+    #[derive(Deserialize)]
+    struct Ref {
+        id: String,
+    }
+    #[derive(Deserialize)]
+    struct List {
+        #[serde(default)]
+        threads: Vec<Ref>,
+    }
+    let Some(fq) = folder_query("unread")? else { return Ok(Vec::new()) };
+    let token = access_token(state).await?;
+    let mut params: Vec<(&str, &str)> = vec![("maxResults", PAGE_SIZE), ("fields", "threads/id")];
+    if let Some(l) = fq.label {
+        params.push(("labelIds", l));
+    }
+    if let Some(q) = fq.q {
+        params.push(("q", q));
+    }
+    let list: List = get_json(&state.http, &token, "threads", &params).await?;
+    Ok(list.threads.into_iter().map(|t| t.id).collect())
+}
+
 /// Nagłówki adresowe (Od, Do, DW) ostatnich wiadomości z danej etykiety – do uzupełnienia książki adresów.
 /// Zwraca wartości nagłówków; nic nie jest zmieniane w Gmailu.
 pub async fn harvest_headers(state: &AppState, label: &str, count: usize) -> Result<Vec<(String, String, String)>, String> {

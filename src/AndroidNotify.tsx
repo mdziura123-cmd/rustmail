@@ -50,8 +50,9 @@ export function AndroidNotify({ on, content, onToggle, onContent }: {
 }
 
 const MODES: { id: BgMode; label: string; desc: string }[] = [
-  { id: "instant", label: "Powiadamiaj od razu", desc: "Stałe połączenie z serwerem. Android pokazuje wtedy ciche powiadomienie „RustMail czeka na nową pocztę”; zużywa więcej baterii. Gmail jest sprawdzany co kilka minut." },
+  { id: "instant", label: "Powiadamiaj od razu", desc: "Stałe połączenie z serwerem. Android pokazuje wtedy ciche powiadomienie „RustMail czeka na nową pocztę”; zużywa najwięcej baterii. Gmail jest sprawdzany co ok. 10 minut." },
   { id: "periodic", label: "Sprawdzaj co ok. 15 minut", desc: "Bez stałego powiadomienia. Android może opóźnić sprawdzenie, gdy telefon leży nieużywany." },
+  { id: "hourly", label: "Sprawdzaj co ok. godzinę", desc: "Najlżejsze dla baterii spośród trybów z powiadomieniami." },
   { id: "off", label: "Nie sprawdzaj", desc: "Nową pocztę zobaczysz po otwarciu aplikacji." },
 ];
 
@@ -90,6 +91,7 @@ export function AndroidBackground({ mode, notify, onMode }: { mode: BgMode; noti
         <p className={st.lastError ? "error" : "hint"} role="status">Ostatnie sprawdzenie w tle: {fmtDate(st.lastAt)}{st.lastError ? ` – ${st.lastError}` : ""}</p>
       )}
       {msg && <p className="hint" role="status">{msg}</p>}
+      {active && <p className="hint">Gdy w telefonie włączysz oszczędzanie baterii albo zostanie najwyżej 15%, poczta jest sprawdzana co ok. godzinę, bez stałego połączenia.</p>}
       <p className="hint">Przypomnienia z kalendarza przychodzą zawsze, bez względu na ten wybór. W tle nie działają filtr spamu, reguły, autoodpowiedź ani zaplanowana wysyłka – wykonają się po otwarciu aplikacji.</p>
     </>
   );

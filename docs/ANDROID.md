@@ -29,8 +29,11 @@ starszej wersji na nowszą.
 - Załączniki i eksporty trafiają do folderu **Download/RustMail**.
 - Logowanie Gmail: po zalogowaniu w przeglądarce wróć do RustMail – logowanie dokończy się samo.
 - Praca w tle (Ustawienia → Powiadomienia): „od razu” (stałe połączenie IMAP IDLE, stałe ciche powiadomienie),
-  „co ok. 15 minut” albo wyłączona. Działa w osobnym procesie `:bg` bez okna i tylko odczytuje pocztę – filtr spamu,
+  „co ok. 15 minut”, „co ok. godzinę” albo wyłączona. Działa w osobnym procesie `:bg` bez okna i tylko odczytuje pocztę – filtr spamu,
   reguły, autoodpowiedź i zaplanowana wysyłka wykonują się po otwarciu aplikacji.
+- Bateria: w trybie „od razu” jedno otwarte połączenie na konto IMAP, odnawiane co ok. 24 min (Gmail co 10 min);
+  bez sieci nic nie ponawia; przy oszczędzaniu baterii albo ≤15% sprawdzanie co ok. godzinę. Okno po schowaniu
+  zatrzymuje swoje zegary i połączenia – poczty pilnuje wtedy tylko proces `:bg`.
 - Przypomnienia z kalendarza to alarmy systemowe – działają także przy zamkniętej aplikacji.
 - Brak: drukowania, OpenPGP (wymaga programu GnuPG), skanowania ClamAV, ikony w zasobniku.
 
