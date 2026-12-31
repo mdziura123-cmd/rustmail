@@ -4,9 +4,11 @@ import { holidayOn, isWeekend } from "./holidays";
 import { occurrences, type Occurrence } from "./recur";
 import type { CalEvent } from "./types";
 import { parseIcs, toCalEvent, toIcs } from "./ics";
+import { IS_ANDROID } from "./platform";
 
 const DAY = 86_400_000;
 const MONTHS = ["styczeń", "luty", "marzec", "kwiecień", "maj", "czerwiec", "lipiec", "sierpień", "wrzesień", "październik", "listopad", "grudzień"];
+const MONTHS_GEN = ["stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca", "lipca", "sierpnia", "września", "października", "listopada", "grudnia"];
 const WEEK = ["pon", "wt", "śr", "czw", "pt", "sob", "niedz"];
 const REMIND: [number, string][] = [
   [-1, "bez przypomnienia"], [0, "w chwili rozpoczęcia"], [5, "5 minut wcześniej"], [15, "15 minut wcześniej"],
@@ -119,7 +121,7 @@ export function CalendarDialog({ onClose, prefill, standalone }: { onClose: () =
   };
 
   useEffect(() => {
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape") { if (form) setForm(null); else onClose(); } };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.preventDefault(); if (form) setForm(null); else onClose(); } };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [form, onClose]);
@@ -181,6 +183,14 @@ export function CalendarDialog({ onClose, prefill, standalone }: { onClose: () =
   };
   const timeLabel = (o: Occurrence) => o.event.allDay ? "cały dzień" : `${timeStr(new Date(o.startMs))}–${timeStr(new Date(o.endMs))}`;
 
+  // Na telefonie import i eksport są pod kalendarzem, żeby nagłówek mieścił się na ekranie.
+  const ioButtons = (
+    <>
+        <button className="small" title="Wczytaj wydarzenia z pliku .ics (np. z Google Calendar lub Outlooka)" onClick={() => fileRef.current?.click()}>Importuj .ics</button>
+        <button className="small" title="Zapisz cały kalendarz do pliku .ics w katalogu pobranych" onClick={() => void exportIcs()}>Eksportuj .ics</button>
+    </>
+  );
+
   return (
     <div className={standalone ? "cal-page" : "modal-back"} role={standalone ? undefined : "dialog"} aria-modal={standalone ? undefined : true} aria-label="Kalendarz">
       <div className={standalone ? "cal-modal cal-pagebox" : "modal cal-modal"}>
@@ -190,13 +200,14 @@ export function CalendarDialog({ onClose, prefill, standalone }: { onClose: () =
           <button className="small" aria-label="Następny miesiąc" onClick={() => go(1)}>›</button>
           <button className="small" onClick={goToday}>Dziś</button>
           <span className="grow" />
-          <button className="small" title="Wczytaj wydarzenia z pliku .ics (np. z Google Calendar lub Outlooka)" onClick={() => fileRef.current?.click()}>Importuj .ics</button>
-          <button className="small" title="Zapisz cały kalendarz do pliku .ics w katalogu pobranych" onClick={() => void exportIcs()}>Eksportuj .ics</button>
+          {!IS_ANDROID && ioButtons}
           <input ref={fileRef} type="file" accept=".ics,text/calendar" hidden
             onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void importIcs(f); }} />
-          <button onClick={onClose}>Zamknij</button>
+          {IS_ANDROID
+            ? <button className="modal-x" aria-label="Zamknij kalendarz" onClick={onClose}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+            : <button onClick={onClose}>Zamknij</button>}
         </div>
-        <p className="hint">Czerwone dni to polskie święta wolne od pracy (liczone w programie, także Wielkanoc i Boże Ciało), szare to weekendy. Kalendarz jest lokalny: zapisany tylko na tym komputerze, niepołączony z pocztą ani z żadnym kontem. Wchodzi do kopii zapasowej (Ustawienia → Kopia zapasowa).</p>
+        {!IS_ANDROID && <p className="hint">Czerwone dni to polskie święta wolne od pracy (liczone w programie, także Wielkanoc i Boże Ciało), szare to weekendy. Kalendarz jest lokalny: zapisany tylko na tym komputerze, niepołączony z pocztą ani z żadnym kontem. Wchodzi do kopii zapasowej (Ustawienia → Kopia zapasowa).</p>}
         {ioMsg && <p className="hint" role="status">{ioMsg}</p>}
         <div key={`${cursor.getFullYear()}-${cursor.getMonth()}`} className="cal-grid" role="grid" aria-label="Dni miesiąca">
           {WEEK.map((w) => <div key={w} className="cal-dow" role="columnheader">{w}</div>)}
@@ -206,7 +217,7 @@ export function CalendarDialog({ onClose, prefill, standalone }: { onClose: () =
             const cls = "cal-day" + (hol ? " holiday" : isWeekend(d) ? " weekend" : "") + (d.getMonth() !== cursor.getMonth() ? " other" : "") +
               (d.toDateString() === today.toDateString() ? " today" : "") + (d.toDateString() === sel.toDateString() ? " sel" : "");
             return (
-              <button key={d.getTime()} className={cls} role="gridcell" aria-label={`${d.getDate()} ${MONTHS[d.getMonth()]}${hol ? `, ${hol.name}` : ""}${n ? `, wydarzeń: ${n}` : ""}`} title={hol ? `${hol.name}: ${hol.desc}` : undefined}
+              <button key={d.getTime()} className={cls} role="gridcell" aria-label={`${d.getDate()} ${MONTHS_GEN[d.getMonth()]}${hol ? `, ${hol.name}` : ""}${n ? `, wydarzeń: ${n}` : ""}`} title={hol ? `${hol.name}: ${hol.desc}` : undefined}
                 onClick={() => { setSel(d); setForm(null); }} onDoubleClick={() => { setSel(d); newEvent(); }}>
                 <span>{d.getDate()}</span>
                 {hol && <span className="cal-hol">{hol.name}</span>}
@@ -216,7 +227,7 @@ export function CalendarDialog({ onClose, prefill, standalone }: { onClose: () =
           })}
         </div>
         <div className="cal-side">
-          <h4>{sel.getDate()} {MONTHS[sel.getMonth()]} {sel.getFullYear()}</h4>
+          <h4>{sel.getDate()} {MONTHS_GEN[sel.getMonth()]} {sel.getFullYear()}</h4>
           {holidayOn(sel) && (
             <div className="cal-holcard" role="note">
               <b>{holidayOn(sel)?.name}</b> · dzień wolny od pracy
@@ -251,7 +262,7 @@ export function CalendarDialog({ onClose, prefill, standalone }: { onClose: () =
               })}
             </ul>
           )}
-          {!form && <button onClick={newEvent}>Dodaj wydarzenie</button>}
+          {!form && <button className="cal-add" onClick={newEvent}>Dodaj wydarzenie</button>}
           {form && (
             <div className="cal-form">
               <input value={form.title} maxLength={120} placeholder="Tytuł" aria-label="Tytuł wydarzenia" autoFocus
@@ -288,6 +299,12 @@ export function CalendarDialog({ onClose, prefill, standalone }: { onClose: () =
           )}
           {err && <p className="error" role="alert">{err}</p>}
         </div>
+        {IS_ANDROID && (
+          <div className="cal-foot">
+            <div className="cal-row">{ioButtons}</div>
+            <p className="hint">Czerwone dni to święta wolne od pracy, szare to weekendy. Kalendarz jest zapisany tylko na tym urządzeniu i wchodzi do kopii zapasowej.</p>
+          </div>
+        )}
       </div>
     </div>
   );

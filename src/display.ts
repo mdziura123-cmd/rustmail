@@ -1,6 +1,7 @@
 // Wygląd: skala interfejsu (powiększenie całego widoku) i podpisy pod ikonami (przydatne na dotyku).
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { apply as applyReader } from "./readerPrefs";
+import { IS_ANDROID } from "./platform";
 
 const KEY_UNDO = "rm.undo";
 export const UNDO_DELAYS = [0, 5, 10, 20, 30] as const;
@@ -67,10 +68,21 @@ export function getLabels(): boolean {
   return read(KEY_LABELS) === "1";
 }
 
+/** Na Androidzie WebView nie obsługuje setZoom (wywołanie nic nie robi), więc skalujemy stronę przez CSS. */
+function applyScale(v: number) {
+  if (!IS_ANDROID) { void getCurrentWebview().setZoom(v).catch(() => undefined); return; }
+  const el = document.documentElement;
+  el.style.setProperty("zoom", String(v));
+  el.style.setProperty("--ui-zoom", String(v));
+  window.dispatchEvent(new Event("resize"));
+}
+/** Powiększenie z CSS: przez tyle dzielimy współrzędne ekranu (dotyk, getBoundingClientRect), zanim trafią do stylów. */
+export function cssZoom(): number { return IS_ANDROID ? getScale() : 1; }
+
 export function setScale(n: number) {
   const v = (SCALES as readonly number[]).includes(n) ? n : 1;
   write(KEY_SCALE, String(v));
-  void getCurrentWebview().setZoom(v).catch(() => undefined);
+  applyScale(v);
 }
 export function setLabels(on: boolean) {
   write(KEY_LABELS, on ? "1" : "0");
@@ -84,5 +96,5 @@ export function applyDisplay() {
   applyDensity(getDensity());
   document.documentElement.classList.toggle("business", getBusiness());
   const s = getScale();
-  if (s !== 1) void getCurrentWebview().setZoom(s).catch(() => undefined);
+  if (s !== 1) applyScale(s);
 }

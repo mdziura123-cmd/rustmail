@@ -3,7 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { IS_ANDROID } from "./platform";
 
 /** Własny pasek tytułu w kolorach motywu (systemowy pasek jest wyłączony w tauri.conf.json). */
-export default function Titlebar({ children, center }: { children?: ReactNode; center?: ReactNode }) {
+export default function Titlebar({ children, center, start }: { children?: ReactNode; center?: ReactNode; start?: ReactNode }) {
   const [max, setMax] = useState(false);
 
   useEffect(() => {
@@ -33,6 +33,7 @@ export default function Titlebar({ children, center }: { children?: ReactNode; c
 
   return (
     <div className="titlebar" data-tauri-drag-region>
+      {start}
       <span className="tb-title" data-tauri-drag-region>RustMail</span>
       <div className="tb-center" data-tauri-drag-region>{center}</div>
       <div className="tb-right" data-tauri-drag-region>

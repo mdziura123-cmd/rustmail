@@ -106,6 +106,29 @@ pub fn set_background(enabled: bool) {
     KEEP_BG.store(enabled, Ordering::SeqCst);
 }
 
+/// Android: kolor pasków systemu zgodny z motywem (`#rrggbb`). Na komputerze nic nie robi.
+#[tauri::command]
+pub async fn set_system_bars(color: String, dark: bool) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    return tauri::async_runtime::spawn_blocking(move || crate::android::set_bars(&color, dark))
+        .await
+        .map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (color, dark);
+        Ok(())
+    }
+}
+
+/// Android: chowa aplikację po „Wstecz” na liście wiadomości. Na komputerze nic nie robi.
+#[tauri::command]
+pub async fn move_to_background() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    return tauri::async_runtime::spawn_blocking(crate::android::move_to_back).await.map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "android"))]
+    Ok(())
+}
+
 /// Czy ikona w zasobniku działa (interfejs pokazuje wtedy ustawienie działania w tle).
 #[tauri::command]
 pub fn background_state() -> bool {

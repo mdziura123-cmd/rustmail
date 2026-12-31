@@ -345,7 +345,7 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
         <span className="status-text" aria-live="polite">{status}</span>
         <span className="grow" />
         <button className="small" disabled={sending} title="Zapisz wersję roboczą" aria-label="Zapisz wersję roboczą" onClick={() => void saveDraft(true)}><ActIcon n="save" /></button>
-        <button className="small" disabled={sending} title="Zamknij" aria-label="Zamknij" onClick={() => void requestClose()}><ActIcon n="clear" /></button>
+        <button className="small" disabled={sending} data-back title="Zamknij" aria-label="Zamknij" onClick={() => void requestClose()}><ActIcon n="clear" /></button>
       </header>
 
       {confirmClose && (
@@ -353,7 +353,7 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
           <span>Wiadomość ma niezapisane zmiany.</span>
           <button className="small primary" onClick={() => void saveAndClose()}>Zapisz wersję roboczą</button>
           <button className="small" onClick={() => { backup(null); onClose(Boolean(draftRef.current)); }}>Odrzuć zmiany</button>
-          <button className="small" onClick={() => setConfirmClose(false)}>Wróć do edycji</button>
+          <button className="small" data-back onClick={() => setConfirmClose(false)}>Wróć do edycji</button>
         </div>
       )}
 

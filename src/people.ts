@@ -12,6 +12,12 @@ export function initials(name: string): string {
   return (first + second).toUpperCase();
 }
 
+/** Sama nazwa nadawcy do listy („"Pyszne.pl" <no-reply@x.pl>” → Pyszne.pl); bez nazwy – adres. */
+export function senderName(from: string): string {
+  const name = from.replace(/\s*<[^>]*>?\s*$/, "").trim().replace(/^"(.*)"$/, "$1").replace(/\\(["\\])/g, "$1").trim();
+  return name || from.replace(/^\s*<|>\s*$/g, "").trim() || from;
+}
+
 /** Stały kolor dla adresu (prosty skrót tekstu). */
 export function colorFor(key: string): string {
   let h = 0;

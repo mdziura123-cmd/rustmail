@@ -8,15 +8,20 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.view.View
 import android.webkit.WebView
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
@@ -36,6 +41,12 @@ class NotifyArgs {
     var body: String = ""
 }
 
+@InvokeArg
+class BarsArgs {
+    var color: String = ""
+    var dark: Boolean = false
+}
+
 /**
  * Most RustMail ↔ Android. Wywoływany wyłącznie z kodu Rust (src-tauri/src/android.rs), nie ze strony.
  * Aktualizacja jest pobierana i weryfikowana (SHA-256 + podpis Ed25519) po stronie Rust; tutaj tylko
@@ -48,6 +59,7 @@ class RustMailPlugin(private val activity: Activity) : Plugin(activity) {
 
     override fun load(webView: WebView) {
         super.load(webView)
+        activity.runOnUiThread { fitSystemBars() }
         // Android 13+: powiadomienia wymagają zgody – pytamy raz, przy pierwszym uruchomieniu.
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -55,6 +67,51 @@ class RustMailPlugin(private val activity: Activity) : Plugin(activity) {
             activity.runOnUiThread {
                 ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7301)
             }
+        }
+    }
+
+    /**
+     * Android rysuje aplikację także pod paskiem stanu i nawigacji. Odsuwamy od nich całą zawartość
+     * (i od klawiatury ekranowej, żeby nie zasłaniała pola pisania).
+     */
+    private fun fitSystemBars() {
+        WindowCompat.setDecorFitsSystemWindows(activity.window, false)
+        val content = activity.findViewById<View>(android.R.id.content) ?: return
+        ViewCompat.setOnApplyWindowInsetsListener(content) { v, insets ->
+            val i = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or
+                    WindowInsetsCompat.Type.displayCutout() or
+                    WindowInsetsCompat.Type.ime()
+            )
+            v.setPadding(i.left, i.top, i.right, i.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+        ViewCompat.requestApplyInsets(content)
+    }
+
+    @Command
+    fun setBars(invoke: Invoke) {
+        val args = invoke.parseArgs(BarsArgs::class.java)
+        val color = try {
+            Color.parseColor(args.color)
+        } catch (e: Exception) {
+            invoke.reject("Nieprawidłowy kolor.")
+            return
+        }
+        activity.runOnUiThread {
+            activity.findViewById<View>(android.R.id.content)?.setBackgroundColor(color)
+            val c = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+            c.isAppearanceLightStatusBars = !args.dark
+            c.isAppearanceLightNavigationBars = !args.dark
+            invoke.resolve()
+        }
+    }
+
+    @Command
+    fun moveToBack(invoke: Invoke) {
+        activity.runOnUiThread {
+            activity.moveTaskToBack(true)
+            invoke.resolve()
         }
     }
 

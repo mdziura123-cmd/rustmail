@@ -39,6 +39,12 @@ struct NotifyArgs<'a> {
     body: &'a str,
 }
 
+#[derive(Serialize)]
+struct BarsArgs<'a> {
+    color: &'a str,
+    dark: bool,
+}
+
 #[derive(Deserialize)]
 struct Flag {
     value: bool,
@@ -78,4 +84,14 @@ pub fn install_apk() -> Result<(), String> {
 /// Pokazuje powiadomienie; dotknięcie otwiera RustMail.
 pub fn notify(title: &str, body: &str) -> Result<(), String> {
     call::<serde_json::Value>("notify", NotifyArgs { title, body }).map(|_| ())
+}
+
+/// Kolor tła pod paskami systemu i jasne/ciemne ikony na nich.
+pub fn set_bars(color: &str, dark: bool) -> Result<(), String> {
+    call::<serde_json::Value>("setBars", BarsArgs { color, dark }).map(|_| ())
+}
+
+/// Chowa aplikację bez jej zamykania.
+pub fn move_to_back() -> Result<(), String> {
+    call::<serde_json::Value>("moveToBack", serde_json::json!({})).map(|_| ())
 }

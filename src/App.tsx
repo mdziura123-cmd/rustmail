@@ -53,6 +53,7 @@ import { logEvent } from "./eventLog";
 import { listen } from "@tauri-apps/api/event";
 import { dropMarkers } from "./emoji";
 import { IS_ANDROID } from "./platform";
+import { onAndroidBack } from "./androidBack";
 import { CalendarDialog, type CalPrefill } from "./Calendar";
 import { parseCalPrefill } from "./CalendarWindow";
 import type { Account, AppInfo, AuthStatus, ImapAccount, ImapActOut, ImapMsg, ImapRow, LabelInfo, OutboxItem, SchedItem, SnoozeItem, ThreadAction, ThreadDetail, ThreadSummary } from "./types";
@@ -62,7 +63,7 @@ import "./themes.css";
 import "./styles.css";
 import "./compose.css";
 import { printReader } from "./printing";
-import { getBusiness, listText } from "./display";
+import { getBusiness, listText, cssZoom } from "./display";
 import { Avatar } from "./Avatar";
 import { ContactCard } from "./ContactCard";
 import { CommandPalette, type Cmd } from "./CommandPalette";
@@ -125,9 +126,9 @@ function useResizer(key: string, initial: number, lo: number, hi: number) {
 
 /** Szerokość okna – do przełączania układu (szeroki / średni / wąski). */
 function useWinWidth() {
-  const [w, setW] = useState(() => window.innerWidth);
+  const [w, setW] = useState(() => window.innerWidth / cssZoom());
   useEffect(() => {
-    const h = () => setW(window.innerWidth);
+    const h = () => setW(window.innerWidth / cssZoom());
     window.addEventListener("resize", h);
     return () => window.removeEventListener("resize", h);
   }, []);
@@ -209,6 +210,7 @@ export default function App() {
     }, 8000);
     return () => window.clearTimeout(t);
   }, [harvestReady]);
+  const hasImap = imapAccs.length > 0;
   const [imapTick, setImapTick] = useState(0);
   const [imapLoaded, setImapLoaded] = useState(false);
   const [view, setView] = useState<string>(() => { const v = load(LS.view, "gmail"); return v.startsWith("imap:") ? v : "gmail"; });
@@ -287,6 +289,8 @@ export default function App() {
     return () => { window.removeEventListener("rm-display", h); window.removeEventListener("rm-saved", h); };
   }, []);
   const layout: "wide" | "medium" | "narrow" = winW < 760 ? "narrow" : winW < 1100 ? "medium" : "wide";
+  /** Telefon: moduły na dolnym pasku, menu i konto na górnym, przycisk pisania nad listą. */
+  const phone = IS_ANDROID && layout === "narrow";
   const [sideCollapsed, setSideCollapsed] = useState(() => load("rm.sidecollapsed", "0") === "1");
   const [drawer, setDrawer] = useState(false);
   useEffect(() => { setDrawer(false); }, [layout]);
@@ -319,6 +323,7 @@ export default function App() {
       const r = resolveTheme(theme, mq.matches);
       root.setAttribute("data-theme", r.id);
       root.setAttribute("data-mode", r.mode);
+      if (IS_ANDROID) void api.setSystemBars(getComputedStyle(root).getPropertyValue("--panel-2").trim(), r.mode === "dark").catch(() => undefined);
     };
     apply();
     if (mounted.current) save(LS.theme, theme);
@@ -490,13 +495,13 @@ export default function App() {
     api.backgroundState().then((ok) => logEvent("System", ok ? "Ikona w zasobniku działa." : "Ikona w zasobniku niedostępna.")).catch(() => undefined);
   }, []);
   useEffect(() => {
-    if (!email) return;
+    if (!email && !hasImap) return;
     api.getSignature().then(setSignature).catch(() => setSignature(""));
     api.getSignatures().then(setSignatures).catch(() => setSignatures({}));
     // Stara, niezaszyfrowana kopia w localStorage jest usuwana; nowa leży w zaszyfrowanej bazie.
     try { localStorage.removeItem("rm.compose.backup"); } catch { /* ignorujemy */ }
     api.composeBackupGet().then((b) => { if (b) setRestore(b); }).catch(() => { /* ignorujemy */ });
-  }, [email]);
+  }, [email, hasImap]);
 
   const restoreBackup = () => {
     try {
@@ -1502,7 +1507,7 @@ export default function App() {
 
   const composeNode = compose ? (
     <Compose key={compose.key} init={compose.init} from={compose.from} onSent={onSent} onQueued={onQueued} onScheduled={onScheduled} onClose={onComposeClosed}
-      senders={email ? [{ id: "gmail", label: email }, ...imapAccs.map((a) => ({ id: "imap:" + a.email, label: a.email }))] : undefined} />
+      senders={[...(email ? [{ id: "gmail", label: email }] : []), ...imapAccs.map((a) => ({ id: "imap:" + a.email, label: a.email }))]} />
   ) : null;
 
   // ---------- Szybkie akcje, gesty i przeciąganie (Gmail) ----------
@@ -1653,8 +1658,33 @@ export default function App() {
     );
   })();
 
+  const endSearch = () => {
+    if (imapAccount) { imap.clearSearch(); setQuery(""); setFilters(EMPTY_FILTERS); setFiltErr(null); }
+    else { clearSearch(); void loadList(folder, null, false); }
+  };
   // Wąski układ: czytnik zastępuje listę, gdy otwarta jest wiadomość albo pisanie.
   const paneReader = !!compose || (imapAccount ? imapUid !== null : !!openId);
+  const newMessage = () => { const from = imapAccount ? "imap:" + imapAccount : "gmail"; startCompose(buildNew(sigFor(from)), from); };
+  const canCompose = imapAccount ? true : Boolean(email) && !needsReauth;
+  const waiting = email || imapAccount ? outbox.length + scheduled.length + snoozed.length : 0;
+  const switcher = email || hasImap ? (
+    <AccountSwitcher gmail={accounts.length ? accounts : email ? [{ email, active: true }] : []} imap={imapAccs} view={view}
+      label={imapAccount ?? email ?? "RustMail"} busy={signingIn}
+      onGmail={(a) => { changeView("gmail"); if (a !== email) void switchAccount(a); }}
+      onImap={(a) => changeView("imap:" + a)} />
+  ) : null;
+
+  // Przycisk / gest „Wstecz” telefonu: zamyka to, co jest na wierzchu, a z listy chowa aplikację.
+  const backRef = useRef<() => boolean>(() => false);
+  backRef.current = () => {
+    if (drawer) { setDrawer(false); return true; }
+    if (compose) return true; // zamykanie (z pytaniem o niezapisane zmiany) obsługuje okno pisania
+    if (imapAccount ? imapUid !== null : openId !== null) { setImapUid(null); setOpenId(null); setDetail(null); return true; }
+    if (selected.size > 0 || imapSel.size > 0) { setSelected(new Set()); setImapSel(new Set()); return true; }
+    if (imapAccount ? imap.term : searchTerm !== null) { endSearch(); return true; }
+    return false;
+  };
+  useEffect(() => onAndroidBack(() => backRef.current()), []);
   const midW = layout === "medium" ? Math.min(mid.width, Math.max(260, Math.round(winW * 0.4))) : mid.width;
   const menuBtn = layout === "narrow" ? (
     <button className="menu-btn" onClick={() => setDrawer(true)} title="Foldery" aria-label="Pokaż foldery">
@@ -1672,18 +1702,15 @@ export default function App() {
     <div className="app">
       {gm.menu}
       {tm.menu}
-      <Titlebar center={email ? (
+      {!(phone && paneReader) && <Titlebar start={phone ? menuBtn : undefined} center={email || imapAccount ? (
         <TitleSearch query={query} onQuery={setQuery} filters={filters} onFilters={setFilters} error={filtErr}
           open={optsOpen} onOpen={setOptsOpen} onSubmit={doSearch}
           active={imapAccount ? Boolean(imap.term) : searchTerm !== null}
-          onClear={() => {
-            if (imapAccount) { imap.clearSearch(); setQuery(""); setFilters(EMPTY_FILTERS); setFiltErr(null); }
-            else { clearSearch(); void loadList(folder, null, false); }
-          }}
-          placeholder={imapAccount ? "Szukaj w tym folderze…" : "Szukaj w poczcie…"} />
-      ) : undefined} />
-      <div className={"panes layout-" + layout + (sideCompact ? " side-compact" : "") + (drawer ? " drawer-open" : "") + (layout === "narrow" ? (paneReader ? " show-reader" : " show-list") : "")}
-        style={{ gridTemplateColumns: layout === "narrow" ? "60px minmax(0, 1fr)"
+          onClear={endSearch}
+          placeholder={phone ? "Szukaj…" : imapAccount ? "Szukaj w tym folderze…" : "Szukaj w poczcie…"} />
+      ) : undefined}>{phone && switcher}</Titlebar>}
+      <div className={"panes layout-" + layout + (phone ? " phone" : "") + (sideCompact ? " side-compact" : "") + (drawer ? " drawer-open" : "") + (layout === "narrow" ? (paneReader ? " show-reader" : " show-list") : "")}
+        style={{ gridTemplateColumns: phone ? "minmax(0, 1fr)" : layout === "narrow" ? "60px minmax(0, 1fr)"
           : drawer ? `60px ${midW}px 6px minmax(0, 1fr)`
           : sideCompact ? `60px 64px ${midW}px 6px minmax(0, 1fr)`
           : `60px ${left.width}px 6px ${midW}px 6px minmax(0, 1fr)` }}>
@@ -1711,14 +1738,7 @@ export default function App() {
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1" /></svg>
             <span>Ustawienia</span>
           </button>
-          {email && (
-            <div className="rail-acc">
-              <AccountSwitcher gmail={accounts.length ? accounts : [{ email, active: true }]} imap={imapAccs} view={view}
-                label={imapAccount ?? email} busy={signingIn}
-                onGmail={(a) => { changeView("gmail"); if (a !== email) void switchAccount(a); }}
-                onImap={(a) => changeView("imap:" + a)} />
-            </div>
-          )}
+          {!phone && switcher && <div className="rail-acc">{switcher}</div>}
         </nav>
         <aside className={"sidebar" + (drawer ? " drawer" : "")} aria-label="Foldery"
           onClick={(e) => { if (drawer && (e.target as HTMLElement).closest(".folder, .compose-btn")) setDrawer(false); }}>
@@ -1736,9 +1756,9 @@ export default function App() {
               </button>
             )}
           </div>
-          <button className="primary compose-btn" disabled={!email || needsReauth}
-            title={needsReauth ? "Zaloguj się ponownie, aby wysyłać wiadomości" : "Nowa wiadomość"}
-            onClick={() => startCompose(buildNew(sigFor("gmail")))}>
+          <button className="primary compose-btn" disabled={!canCompose}
+            title={!imapAccount && needsReauth ? "Zaloguj się ponownie, aby wysyłać wiadomości" : "Nowa wiadomość"}
+            onClick={newMessage}>
             <svg className="compose-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM14 6l4 4" /></svg>
             <span>Nowa wiadomość</span>
           </button>
@@ -1786,7 +1806,7 @@ export default function App() {
           <>
             <ImapListPane imap={imap} role={imapRole} openUid={imapUid} selected={imapSel} onRowClick={imapRowClick}
               onSelectAll={() => setImapSel(new Set(imap.rows.map((r) => r.uid)))} onClear={() => setImapSel(new Set())}
-              onBulk={(a) => void imapBulk(a)} rowMenu={imapRowMenu} menuButton={menuBtn}
+              onBulk={(a) => void imapBulk(a)} rowMenu={imapRowMenu} menuButton={phone ? null : menuBtn}
               rowActs={imapActs} rowSwipe={imapSwipe} rowDrag={imapDrag} onPullRefresh={() => void imap.refresh()} saveSearch={saveSearchBtn} />
             <div className="handle" onPointerDown={mid.onPointerDown} role="separator" aria-orientation="vertical" />
             {compose ? <main className="reader" aria-label="Nowa wiadomość">{composeNode}</main> : <ImapReader backButton={backBtn(() => setImapUid(null))} thread={getThreadView() ? threadOf(imap.rows, imapUid) : undefined}
@@ -1806,7 +1826,7 @@ export default function App() {
         <section className="list" aria-label="Lista konwersacji" {...gmailPull.handlers}>
           {gmailPull.indicator}
           <header className="list-head">
-            {menuBtn}
+            {!phone && menuBtn}
             <h2>{searchTerm ? `Wyniki: „${searchTerm}”` : folderLabel}</h2>
             {saveSearchBtn}
             {email && <FlagsFirstToggle />}
@@ -2005,7 +2025,7 @@ export default function App() {
                         const r = e.currentTarget.getBoundingClientRect();
                         const t = replyTarget(detail.messages);
                         const items: MenuEntry[] = [
-                          { label: "Drukuj lub zapisz jako PDF", icon: "print", onClick: () => void printReader() },
+                          ...(IS_ANDROID ? [] : [{ label: "Drukuj lub zapisz jako PDF", icon: "print" as const, onClick: () => void printReader() }]),
                           { label: "Dodaj do kalendarza", icon: "calendar", onClick: () => calFromMail(detail.subject, dropMarkers(detail.messages[detail.messages.length - 1]?.body ?? "")) },
                         ];
                         if (t && !t.mine) items.push({ label: "Opcje nadawcy…", icon: "user", onClick: () => setSenderDlg({ email: t.fromEmail }) });
@@ -2064,7 +2084,12 @@ export default function App() {
         )}
       </div>
 
-      <StatusBar info={info} u={updater} outboxCount={email ? outbox.length + scheduled.length + snoozed.length : 0} onOutbox={() => setOutboxOpen(true)} />
+      {phone && !paneReader && canCompose && selected.size === 0 && imapSel.size === 0 && (
+        <button className="fab" title="Nowa wiadomość" aria-label="Nowa wiadomość" onClick={newMessage}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM14 6l4 4" /></svg>
+        </button>
+      )}
+      {(!phone || updater.phase !== "idle" || waiting > 0) && <StatusBar info={info} u={updater} outboxCount={waiting} onOutbox={() => setOutboxOpen(true)} />}
 
       {toast && (
         <div className="toast" role="status" key={toast.key}>
@@ -2124,7 +2149,7 @@ export default function App() {
           onDelete={async (id) => { try { await outboxOps(imapAccount).del(id); } catch (e) { showToast(errText(e)); } await flushQueue(false); }} />
       )}
       {settingsOpen && (
-        <SettingsDialog notify={notifyOn} content={notifyContent} background={background} onBackground={(on) => { setBackground(on); save(LS.bg, on ? "1" : "0"); }} gmail={accounts.length ? accounts : email ? [{ email, active: true }] : []} imap={imapAccs} busy={signingIn}
+        <SettingsDialog version={info?.version} notify={notifyOn} content={notifyContent} background={background} onBackground={(on) => { setBackground(on); save(LS.bg, on ? "1" : "0"); }} gmail={accounts.length ? accounts : email ? [{ email, active: true }] : []} imap={imapAccs} busy={signingIn}
           activeOnly={activeOnly} onActiveOnly={(on) => { setActiveOnly(on); save(LS.active, on ? "1" : "0"); }}
           onSignOut={() => { setSettingsOpen(false); void signOut(); }} onSignOutImap={(a) => { setSettingsOpen(false); void signOutImap(a); }}
           autoUpdate={autoUpdate} onAutoUpdate={toggleAuto} hasPrevious={!!updater.state?.hasPrevious}

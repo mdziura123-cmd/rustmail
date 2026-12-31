@@ -232,3 +232,11 @@ test("paleta: dopasowanie słów bez polskich znaków", () => {
   assert.ok(saved.fuzzyMatch("Łódź", "lodz"));
   assert.ok(!saved.fuzzyMatch("Kosz", "spam"));
 });
+
+test("nazwa nadawcy na liście bez cudzysłowów i adresu", () => {
+  assert.equal(people.senderName('"Pyszne.pl" <no-reply@connect.pyszne.pl>'), "Pyszne.pl");
+  assert.equal(people.senderName("Anna Nowak <anna@firma.pl>"), "Anna Nowak");
+  assert.equal(people.senderName('"Nowak, Anna" <anna@firma.pl'), "Nowak, Anna");
+  assert.equal(people.senderName("<biuro@firma.pl>"), "biuro@firma.pl");
+  assert.equal(people.senderName("biuro@firma.pl"), "biuro@firma.pl");
+});

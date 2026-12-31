@@ -211,6 +211,8 @@ pub fn run() {
             commands::show_notification,
             background::set_background,
             background::set_close_minimize,
+            background::set_system_bars,
+            background::move_to_background,
             background::quit_app,
             weather::weather_search,
             weather::weather_get,

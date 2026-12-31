@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Avatar } from "./Avatar";
+import { cssZoom } from "./display";
 import { companyOf } from "./people";
 
 export function ContactCard({ name, email, size = 36, onWrite, onSearch }: {
@@ -17,7 +18,7 @@ export function ContactCard({ name, email, size = 36, onWrite, onSearch }: {
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => {
       const r = anchor.current?.getBoundingClientRect();
-      if (r) setPos({ x: Math.min(r.left, window.innerWidth - 300), y: r.bottom + 6 });
+      if (r) { const z = cssZoom(); setPos({ x: Math.max(4, Math.min(r.left / z, window.innerWidth / z - 300)), y: r.bottom / z + 6 }); }
     }, 350);
   };
   const closeSoon = () => { window.clearTimeout(timer.current); timer.current = window.setTimeout(() => setPos(null), 200); };

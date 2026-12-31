@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ActIcon, type ActIconName } from "./ActIcon";
+import { cssZoom } from "./display";
 
 export interface MenuItem {
   label: string;
@@ -18,15 +19,15 @@ interface Open { x: number; y: number; items: MenuEntry[] }
 /** Własne menu kontekstowe po polsku (zamiast domyślnego, angielskiego menu przeglądarki). */
 export function ContextMenu({ x, y, items, onClose }: Open & { onClose: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState({ left: x, top: y });
+  const [pos, setPos] = useState({ left: x / cssZoom(), top: y / cssZoom() });
 
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     const r = el.getBoundingClientRect();
     setPos({
-      left: Math.max(4, Math.min(x, window.innerWidth - r.width - 4)),
-      top: Math.max(4, Math.min(y, window.innerHeight - r.height - 4)),
+      left: Math.max(4, Math.min(x, window.innerWidth - r.width - 4)) / cssZoom(),
+      top: Math.max(4, Math.min(y, window.innerHeight - r.height - 4)) / cssZoom(),
     });
     el.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
   }, [x, y, items]);

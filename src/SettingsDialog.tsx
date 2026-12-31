@@ -39,6 +39,8 @@ interface Props {
   onSound: (s: SoundId) => void;
   onContent: (on: boolean) => void;
   autoUpdate: boolean;
+  /** Wersja programu do zakładki „Aktualizacje”. */
+  version?: string;
   onAutoUpdate: (on: boolean) => void;
   hasPrevious: boolean;
   onRollback: () => void;
@@ -523,6 +525,7 @@ export function SettingsDialog(p: Props) {
             {tab === "updates" && (
               <Card>
                 <Check checked={p.autoUpdate} onChange={p.onAutoUpdate}>Sprawdzaj aktualizacje automatycznie</Check>
+                {p.version && <p className="hint">Zainstalowana wersja: <b>{p.version}</b></p>}
                 <div className="modal-actions wrap">
                   <button onClick={p.onCheckUpdate}>Sprawdź aktualizację teraz</button>
                   {p.hasPrevious && (confirmRollback ? (

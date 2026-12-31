@@ -1,3 +1,4 @@
+import { cssZoom } from "./display";
 import { useEffect, useRef, useState } from "react";
 import type { EditorApi } from "./RichEditor";
 import { addCustomWord, checkWords, ensureSpell, extractWords, suggestWord, type SpellLang } from "./spell";
@@ -133,7 +134,7 @@ export function SpellBar({ getHtml, tick, api }: Props) {
       {status === "error" && <span className="hint">Sprawdzanie pisowni niedostępne: {error}</span>}
       {menu && (
         <div className="spell-menu" role="menu" aria-label={`Poprawki dla słowa ${menu.w}`}
-          style={{ left: Math.max(4, Math.min(menu.x, window.innerWidth - 230)), top: Math.max(4, Math.min(menu.y, window.innerHeight - 230)) }}>
+          style={{ left: Math.max(4, Math.min(menu.x, window.innerWidth - 230)) / cssZoom(), top: Math.max(4, Math.min(menu.y, window.innerHeight - 230)) / cssZoom() }}>
           {sugg[menu.w] === undefined && <div className="spell-menu-note">Szukam podpowiedzi…</div>}
           {sugg[menu.w] !== undefined && sugg[menu.w].length === 0 && <div className="spell-menu-note">Brak podpowiedzi</div>}
           {(sugg[menu.w] ?? []).slice(0, 6).map((s) => (

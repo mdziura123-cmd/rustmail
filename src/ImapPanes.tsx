@@ -28,6 +28,8 @@ import { getThreadView, groupRows, setThreadView } from "./threads";
 import { Avatar } from "./Avatar";
 import { ContactCard } from "./ContactCard";
 import { listText } from "./display";
+import { senderName } from "./people";
+import { IS_ANDROID } from "./platform";
 
 const FOLDER_ICON = Object.fromEntries(FOLDERS.map((f) => [f.id, f])) as Record<string, (typeof FOLDERS)[number]>;
 const OTHER_ICON = "M3 7h7l2 2h9v10H3z";
@@ -241,7 +243,7 @@ export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSele
       {pull.indicator}
       <header className="list-head">
         {menuButton}
-        <h2>{label}{imap.account ? ` · ${imap.account}` : ""}</h2>
+        <h2>{label}{imap.account && <span className="head-acc"><span className="head-sep"> · </span>{imap.account}</span>}</h2>
         {imap.term && saveSearch}
         <FlagsFirstToggle />
         <button className={"small thr-mode" + (threaded ? " on" : "")} aria-pressed={threaded}
@@ -280,8 +282,8 @@ export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSele
                 <button className={"row" + (r.uid === openUid ? " active" : "") + (unread ? " unread" : "")}
                   aria-pressed={selected.has(r.uid)} {...(rowDrag ? dragSource(() => rowDrag(r)) : {})}
                   onClick={(e) => onRowClick(e, r)} {...cm.bind(() => rowMenu(r))}>
-                  <Avatar className="row-av" name={r.from.replace(/\s*<[^>]*>\s*$/, "").replace(/^"|"$/g, "") || r.from} email={emailOf(r.from)} size={head ? 32 : 24} />
-                  <span className="who">{unread && <i className="udot" role="img" aria-label="Nieprzeczytana" />}{r.from}</span>
+                  <Avatar className="row-av" name={senderName(r.from)} email={emailOf(r.from)} size={head ? 32 : 24} />
+                  <span className="who" title={r.from}>{unread && <i className="udot" role="img" aria-label="Nieprzeczytana" />}{senderName(r.from)}</span>
                   <span className="when"><PrioFlag level={levels[imapPrioKey(imap.account ?? "", imap.folder, r.uid)] ?? 0} />{r.starred ? "★ " : ""}{fmtDate(r.dateMs)}</span>
                   <span className="subj">{listText(r.subject) || "(bez tematu)"}</span>
                 </button>
@@ -466,7 +468,7 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
                 <button title="Więcej: drukuj, kalendarz" aria-label="Więcej akcji" aria-haspopup="menu"
                   onClick={(e) => {
                     const r = e.currentTarget.getBoundingClientRect();
-                    const items: MenuEntry[] = [{ label: "Drukuj lub zapisz jako PDF", icon: "print", onClick: () => void printReader() }];
+                    const items: MenuEntry[] = IS_ANDROID ? [] : [{ label: "Drukuj lub zapisz jako PDF", icon: "print", onClick: () => void printReader() }];
                     if (onCalendar) items.push({ label: "Dodaj do kalendarza", icon: "calendar", onClick: () => onCalendar(msg.subject, msg.text || "") });
                     more.show(Math.max(8, r.right - 240), r.bottom + 4, items);
                   }}><ActIcon n="more"/></button>
@@ -482,7 +484,7 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
                 <button key={t.uid} className={"thr-item" + (t.uid === msg.uid ? " current" : "") + (t.unread ? " unread" : "")}
                   aria-current={t.uid === msg.uid} disabled={t.uid === msg.uid} onClick={() => onOpenUid(t.uid)}
                   title={`${t.from} – ${fmtFull(t.dateMs)}`}>
-                  <span className="thr-from">{t.from.replace(/\s*<[^>]*>\s*$/, "").replace(/^"|"$/g, "") || t.from}</span>
+                  <span className="thr-from">{senderName(t.from)}</span>
                   <span className="thr-date">{fmtDate(t.dateMs)}</span>
                 </button>
               ))}
@@ -491,15 +493,15 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
           <div className="thread">
             <article className={"bubble received wide" + (!msg.dismissed && msg.risk && msg.risk.level !== "none" ? " risk-" + msg.risk.level : "")}>
               <div className="bubble-head">
-                <ContactCard name={msg.from.replace(/\s*<[^>]*>\s*$/, "").replace(/^"|"$/g, "") || msg.from} email={emailOf(msg.from)}
+                <ContactCard name={senderName(msg.from)} email={emailOf(msg.from)}
                   onWrite={onMail ? (a) => onMail(a, "", "") : undefined} onSearch={onSearchFrom} />
                 <span className="mh-who">
-                  <span className="mh-line"><strong>{msg.from.replace(/\s*<[^>]*>\s*$/, "").replace(/^"|"$/g, "") || msg.from}</strong>{emailOf(msg.from) && <span className="mh-addr">&lt;{emailOf(msg.from)}&gt;</span>}</span>
+                  <span className="mh-line"><strong>{senderName(msg.from)}</strong>{emailOf(msg.from) && <span className="mh-addr">&lt;{emailOf(msg.from)}&gt;</span>}</span>
                   {(msg.to || msg.cc) && <span className="mh-to">{msg.to && <>Do: {msg.to}</>}{msg.cc && <>{msg.to ? " · " : ""}DW: {msg.cc}</>}</span>}
                 </span>
                 <time>{fmtFull(msg.dateMs)}</time>
               </div>
-              <p className="hint">Do: {msg.to}{msg.cc ? ` · Kopia: ${msg.cc}` : ""}</p>
+              <p className="hint msg-to">Do: {msg.to}{msg.cc ? ` · Kopia: ${msg.cc}` : ""}</p>
               {role !== "sent" && role !== "drafts" && (
                 <MessageMeta m={toView(msg)} verifier="wp" loadSource={() => api.imapSource(account, folder, msg.uid)}
                   onMail={(to, sub, b) => onMail?.(to, sub, b)} />
@@ -519,7 +521,7 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
               </PgpMessage>
             </article>
             {onQuickReply && role !== "drafts" && role !== "sent" && (
-              <QuickReply key={msg.uid} to={msg.from} canAll={Boolean(msg.cc.trim()) || msg.to.includes(",")}
+              <QuickReply key={msg.uid} to={senderName(msg.from)} canAll={Boolean(msg.cc.trim()) || msg.to.includes(",")}
                 onSend={(text, all, send) => onQuickReply(msg, text, all, send)} />
             )}
           </div>

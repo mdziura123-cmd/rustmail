@@ -1,3 +1,4 @@
+import { cssZoom } from "./display";
 import { useEffect, useRef, useState } from "react";
 import { ActIcon } from "./ActIcon";
 import { EMOJI, emojiImgHtml, emojiSrc, keyOfChar } from "./emoji";
@@ -49,14 +50,15 @@ export function RichEditor({ initialHtml, onChange, disabled, apiRef }: Props) {
     ov.textContent = "";
     const o = ov.getBoundingClientRect();
     const e = el.getBoundingClientRect();
+    const z = cssZoom();
     for (const r of marks.current) {
       for (const q of Array.from(r.getClientRects())) {
         if (q.width < 1 || q.bottom < e.top || q.top > e.bottom) continue;
         const d = document.createElement("div");
         d.className = "spell-mark";
-        d.style.left = `${q.left - o.left}px`;
-        d.style.top = `${Math.min(q.bottom, e.bottom) - o.top - 2}px`;
-        d.style.width = `${q.width}px`;
+        d.style.left = `${(q.left - o.left) / z}px`;
+        d.style.top = `${(Math.min(q.bottom, e.bottom) - o.top) / z - 2}px`;
+        d.style.width = `${q.width / z}px`;
         ov.appendChild(d);
       }
     }

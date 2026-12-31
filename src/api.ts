@@ -143,6 +143,10 @@ export const api = {
   setThreadLabel: (id: string, label: string, add: boolean) =>
     invoke<void>("set_thread_label", { id, label, add }),
   testNotification: () => invoke<void>("test_notification"),
+  /** Android: kolor pasków systemu (stanu i nawigacji) zgodny z motywem. */
+  setSystemBars: (color: string, dark: boolean) => invoke<void>("set_system_bars", { color, dark }),
+  /** Android: chowa aplikację (jak przycisk ekranu głównego), poczta zostaje otwarta. */
+  moveToBackground: () => invoke<void>("move_to_background"),
   setBackground: (enabled: boolean) => invoke<void>("set_background", { enabled }),
   setCloseMinimize: (minimize: boolean) => invoke<void>("set_close_minimize", { minimize }),
   weatherSearch: (query: string) => invoke<Place[]>("weather_search", { query }),
