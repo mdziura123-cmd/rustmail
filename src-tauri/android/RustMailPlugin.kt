@@ -81,6 +81,11 @@ class RustMailPlugin(private val activity: Activity) : Plugin(activity) {
     override fun load(webView: WebView) {
         super.load(webView)
         activity.runOnUiThread {
+            // Kolor z ostatniego uruchomienia zamiast białego błysku, zanim wczyta się strona.
+            BgFiles(activity).read("color")?.trim()?.toIntOrNull()?.let {
+                webView.setBackgroundColor(it)
+                activity.findViewById<View>(android.R.id.content)?.setBackgroundColor(it)
+            }
             fitSystemBars()
             // Znacznik „aplikacja jest na ekranie”: wtedy powiadamia sama, a proces w tle czeka.
             (activity as? LifecycleOwner)?.lifecycle?.addObserver(object : DefaultLifecycleObserver {
@@ -185,6 +190,11 @@ class RustMailPlugin(private val activity: Activity) : Plugin(activity) {
         } catch (e: Exception) {
             invoke.reject("Nieprawidłowy kolor.")
             return
+        }
+        try {
+            BgFiles(activity).write("color", color.toString())
+        } catch (e: Exception) {
+            // tylko wygląd startu
         }
         activity.runOnUiThread {
             activity.findViewById<View>(android.R.id.content)?.setBackgroundColor(color)

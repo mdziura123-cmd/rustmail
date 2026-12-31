@@ -29,6 +29,7 @@ import { Avatar } from "./Avatar";
 import { ContactCard } from "./ContactCard";
 import { clientRect, listText } from "./display";
 import { senderName } from "./people";
+import { logEvent } from "./eventLog";
 import { IS_ANDROID } from "./platform";
 
 const FOLDER_ICON = Object.fromEntries(FOLDERS.map((f) => [f.id, f])) as Record<string, (typeof FOLDERS)[number]>;
@@ -75,6 +76,9 @@ export function toView(m: ImapMsg): MessageView {
 }
 
 /** Stan widoku jednego konta IMAP: foldery, bieżący folder i lista wiadomości. */
+/** Zawartość pierwszego ekranu konta (z pamięci albo z serwera). */
+interface StartView { folders: ImapFolder[]; folder: string; rows: ImapRow[]; next: number | null; counts: Record<string, number> }
+
 export function useImapView(account: string | null) {
   const [folders, setFolders] = useState<ImapFolder[]>([]);
   const [folder, setFolder] = useState("");
@@ -134,15 +138,47 @@ export function useImapView(account: string | null) {
     setFolders([]); setFolder(""); setRows([]); setNext(null); setErr(null); setTerm(""); setCounts({});
     if (!account) return;
     const my = seq.current;
+    let dead = false;
+    let fresh = false;
     setLoading(true);
-    loadCounts(account);
-    api.imapFolders(account).then((f) => {
-      if (my !== seq.current) return;
-      setFolders(f);
-      const inbox = f.find((x) => x.role === "inbox") ?? f[0];
-      if (inbox) { setFolder(inbox.name); void load(account, inbox.name, 0, false); } else setLoading(false);
-    }).catch((e) => { if (my === seq.current) { setErr(errText(e)); setLoading(false); } });
-  }, [account, load, loadCounts]);
+    const t0 = performance.now();
+    const show = async (s: StartView) => {
+      await prio.ensure(s.rows.map((r) => imapPrioKey(account, s.folder, r.uid)));
+      if (dead) return false;
+      setFolders(s.folders);
+      setCounts(s.counts);
+      // Gdy w międzyczasie wybrano inny folder albo wyszukiwanie, lista zostaje bez zmian.
+      if (my !== seq.current) return true;
+      setFolder(s.folder);
+      setRows(flagsFirst() ? sortSearchResults(s.rows, (r) => r.dateMs, (r) => prio.get(imapPrioKey(account, s.folder, r.uid))) : s.rows);
+      setNext(s.next);
+      return true;
+    };
+    // Najpierw lista z poprzedniego razu (od razu), potem aktualna z serwera.
+    api.startCacheGet<StartView>("i:" + account).then(async (c) => {
+      if (!c || dead || fresh || !Array.isArray(c.rows) || !Array.isArray(c.folders)) return;
+      if (await show({ ...c, next: null })) logEvent("Start", `Zapamiętana lista po ${Math.round(performance.now() - t0)} ms.`);
+    }).catch(() => undefined);
+    api.imapStart(account).then(async (s) => {
+      fresh = true;
+      if (await show({ folders: s.folders, folder: s.folder, rows: s.page.rows, next: s.page.next, counts: Object.fromEntries(s.counts.map((x) => [x.name, x.unseen])) })) {
+        logEvent("Start", `Lista z serwera po ${Math.round(performance.now() - t0)} ms.`);
+      }
+    }).catch((e) => { if (!dead && my === seq.current) setErr(errText(e)); })
+      .finally(() => { if (!dead && my === seq.current) setLoading(false); });
+    return () => { dead = true; };
+  }, [account]);
+
+  // Zapamiętanie pierwszej strony skrzynki odbiorczej na następne uruchomienie.
+  const inbox = (folders.find((x) => x.role === "inbox") ?? folders[0])?.name;
+  useEffect(() => {
+    if (!account || !folder || folder !== inbox || term || unreadView || loading || err) return;
+    const t = window.setTimeout(() => {
+      const newest = [...rows].sort((a, b) => b.dateMs - a.dateMs).slice(0, 25);
+      void api.startCachePut("i:" + account, { folders, folder, rows: newest, next: null, counts } satisfies StartView).catch(() => undefined);
+    }, 1500);
+    return () => window.clearTimeout(t);
+  }, [account, folders, folder, inbox, rows, counts, term, unreadView, loading, err]);
 
   const search = async (q: string, flag: FlagFilter = flagRef.current, inFolder: string = folder, unreadTab = false) => {
     if (!account || !inFolder || !q.trim()) return;

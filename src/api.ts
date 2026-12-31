@@ -9,7 +9,7 @@ import type {
   SyncResult, ThreadPage, UpdateInfo, UpdateState,
   SpamConfig, SpamLogEntry, SpamScanOutcome, SpamStatus, TrainItem,
   ImapAccount, ImapActOut, ImapFolder, ImapMsg, ImapPage, MailSource,
-  BgMode, NotifyStatus, PgpImport, PgpKey, PgpOpened, PgpRecipients, PgpStatus,
+  BgMode, ImapStart, NotifyStatus, PgpImport, PgpKey, PgpOpened, PgpRecipients, PgpStatus,
 } from "./types";
 
 /** Lista nie może wisieć w nieskończoność: po limicie czasu pokazujemy błąd zamiast pustego ekranu. */
@@ -123,6 +123,21 @@ export const api = {
     const p = await invoke<ImapPage>("imap_list", { account, folder, offset });
     return { ...p, rows: p.rows.map((r) => ({ ...r, from: cleanDisplay(r.from, 120), subject: cleanDisplay(r.subject, 200) })) };
   },
+  /** Foldery, skrzynka odbiorcza i liczniki w jednym połączeniu – pierwszy ekran po uruchomieniu. */
+  imapStart: async (account: string) => {
+    const s = await invoke<ImapStart>("imap_start", { account });
+    return {
+      ...s,
+      folders: s.folders.map((f) => ({ ...f, label: cleanDisplay(f.label, 80) })),
+      page: { ...s.page, rows: s.page.rows.map((r) => ({ ...r, from: cleanDisplay(r.from, 120), subject: cleanDisplay(r.subject, 200) })) },
+    };
+  },
+  /** Ostatnio widziana lista (zaszyfrowana baza) – do pokazania, zanim odpowie serwer. */
+  startCacheGet: async <T,>(key: string): Promise<T | null> => {
+    const j = await invoke<string | null>("start_cache_get", { key });
+    return j ? JSON.parse(j) as T : null;
+  },
+  startCachePut: (key: string, value: unknown) => invoke<void>("start_cache_put", { key, json: JSON.stringify(value) }),
   imapSearch: async (account: string, folder: string, query: string) => {
     const p = await invoke<ImapPage>("imap_search", { account, folder, query });
     return { ...p, rows: p.rows.map((r) => ({ ...r, from: cleanDisplay(r.from, 120), subject: cleanDisplay(r.subject, 200) })) };

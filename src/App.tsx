@@ -137,6 +137,9 @@ function useWinWidth() {
   return w;
 }
 
+/** Opóźnienie zadań pobocznych tuż po uruchomieniu; później nie ma go wcale. */
+function startDelay(ms: number): number { return Math.max(0, Math.round(ms - performance.now())); }
+
 export default function App() {
   const [theme, setTheme] = useState<Theme>(() => { const v = load(LS.theme, "auto"); return isThemeId(v) ? v : "auto"; });
   const [folder, setFolder] = useState<FolderId>("inbox");
@@ -249,12 +252,14 @@ export default function App() {
   const [bgMode, setBgMode] = useState<BgMode>(() => { const v = load(LS.bgMode, "instant"); return v === "periodic" || v === "off" ? v : "instant"; });
   useEffect(() => {
     if (!IS_ANDROID) return;
-    void api.bgConfigure(bgMode, notifyOn, notifyContent && !lockOn).catch((e) => logEvent("Praca w tle", errText(e)));
+    // Tuż po starcie z opóźnieniem: uruchomienie drugiego procesu spowalniałoby pokazanie listy.
+    const t = window.setTimeout(() => void api.bgConfigure(bgMode, notifyOn, notifyContent && !lockOn).catch((e) => logEvent("Praca w tle", errText(e))), startDelay(3000));
+    return () => window.clearTimeout(t);
   }, [bgMode, notifyOn, notifyContent, lockOn]);
   useEffect(() => {
     if (!IS_ANDROID) return;
     let t = 0;
-    const sync = () => { window.clearTimeout(t); t = window.setTimeout(() => void syncReminders().catch((e) => logEvent("Kalendarz", "Przypomnienia: " + errText(e))), 400); };
+    const sync = () => { window.clearTimeout(t); t = window.setTimeout(() => void syncReminders().catch((e) => logEvent("Kalendarz", "Przypomnienia: " + errText(e))), 400 + startDelay(5000)); };
     sync();
     window.addEventListener("rm-cal", sync);
     document.addEventListener("visibilitychange", sync);
@@ -414,7 +419,21 @@ export default function App() {
     setOpenId(null);
     setDetail(null);
     void loadList(folder, null, false);
+    if (folder !== "inbox" || searchRef.current) return;
+    // Lista z poprzedniego razu widoczna od razu, zanim odpowie serwer.
+    const my = listReq.current;
+    api.startCacheGet<ThreadSummary[]>("g:" + email).then((c) => {
+      if (Array.isArray(c) && my === listReq.current) setThreads((prev) => (prev.length ? prev : c));
+    }).catch(() => undefined);
   }, [email, folder, loadList]);
+  useEffect(() => {
+    if (!email || folder !== "inbox" || searchRef.current || loadingList || listError || !threads.length) return;
+    const t = window.setTimeout(() => {
+      if (searchRef.current) return;
+      void api.startCachePut("g:" + email, [...threads].sort((a, b) => b.lastDateMs - a.lastDateMs).slice(0, 25)).catch(() => undefined);
+    }, 1500);
+    return () => window.clearTimeout(t);
+  }, [email, folder, threads, loadingList, listError]);
 
   const needsReauth = Boolean(auth?.needsReauth);
 
@@ -1073,9 +1092,10 @@ export default function App() {
   const imapKey = imapAccs.map((a) => a.email).join("|");
   useEffect(() => {
     if (!imapKey) return;
-    void updateGate.run(imapPollOnce);
+    // Pierwsze sprawdzenie chwilę po starcie – najpierw niech wczyta się lista.
+    const first = window.setTimeout(() => void updateGate.run(imapPollOnce), startDelay(4000));
     const t = window.setInterval(() => void updateGate.run(imapPollOnce), 60_000);
-    return () => window.clearInterval(t);
+    return () => { window.clearTimeout(first); window.clearInterval(t); };
   }, [imapKey, imapPollOnce, view, activeOnly]);
   // Gdy okno znika do zasobnika, od razu sprawdź wszystkie konta (potem robi to timer co minutę).
   // Gdy okno wraca (z zasobnika lub po minimalizacji), odśwież otwarty folder, żeby były widoczne nowe wiadomości.
@@ -1089,9 +1109,9 @@ export default function App() {
       const want = bgRef.current.activeOnly && !windowHidden() ? accs.filter((a) => bgRef.current.view === "imap:" + a) : accs;
       void api.imapIdleSet(want).catch(() => undefined);
     };
-    apply();
+    const first = window.setTimeout(apply, startDelay(3000));
     document.addEventListener("visibilitychange", apply);
-    return () => document.removeEventListener("visibilitychange", apply);
+    return () => { window.clearTimeout(first); document.removeEventListener("visibilitychange", apply); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [imapKey, view, activeOnly]);
   useEffect(() => {

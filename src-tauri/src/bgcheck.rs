@@ -176,7 +176,7 @@ pub async fn check(cfg: &Cfg) -> Report {
     prepare_secrets(cfg);
     let conf = Path::new(&cfg.config_dir);
     let store = match secrets::get("db_key") {
-        Ok(Some(k)) => Store::open_reader(&Path::new(&cfg.data_dir).join("cache"), &k),
+        Ok(Some(k)) => Store::open_reader(&Path::new(&cfg.data_dir).join("cache"), &k, secrets::get("db_raw").ok().flatten().as_deref()),
         _ => Store::disabled(),
     };
     let f = Filters {

@@ -217,6 +217,7 @@ pub struct SnoozeItem {
     pub wake_ms: i64,
 }
 
+const START_PURGE: &str = "DELETE FROM meta WHERE key LIKE ?1";
 const MAX_SCHEDULED: i64 = 100;
 const MAX_SNOOZED: i64 = 500;
 
@@ -253,15 +254,41 @@ impl Store {
 
     /// Otwiera (lub tworzy) zaszyfrowaną bazę w podanym katalogu. Przy błędzie zwraca wyłączony Store.
     pub fn open(dir: &Path, key: &str) -> Store {
+        Self::open_with(dir, key, None)
+    }
+
+    /// Jak `open`, ale z kluczem wyliczonym wcześniej (`dbkey::derive_raw`), gdy pasuje do tej bazy – dużo szybciej.
+    pub fn open_with(dir: &Path, key: &str, raw: Option<&str>) -> Store {
+        if let Some(raw) = raw.filter(|r| dbkey::valid_key(key) && Self::salt(dir).is_some_and(|s| dbkey::raw_matches(r, &s))) {
+            let _ = crate::dbsafe::snapshot(dir, DB_FILE, env!("CARGO_PKG_VERSION"));
+            if let Ok(c) = Self::open_encrypted(&dir.join(DB_FILE), &Self::raw_literal(raw)) {
+                if c.execute(RECOVER_OUTBOX, []).is_ok() {
+                    return Store { conn: Arc::new(Mutex::new(Some(c))) };
+                }
+            }
+        }
         match Self::try_open(dir, key) {
             Ok(c) => Store { conn: Arc::new(Mutex::new(Some(c))) },
             Err(_) => Store::disabled(),
         }
     }
 
-    fn open_encrypted(path: &Path, key: &str) -> Result<Connection, String> {
+    fn raw_literal(raw: &str) -> String {
+        format!("\"x'{raw}'\"")
+    }
+
+    /// Sól istniejącej, zaszyfrowanej bazy w tym katalogu.
+    pub fn salt(dir: &Path) -> Option<String> {
+        use std::io::Read;
+        let mut head = [0u8; 16];
+        std::fs::File::open(dir.join(DB_FILE)).ok()?.read_exact(&mut head).ok()?;
+        dbkey::salt_hex(&head)
+    }
+
+    /// `key_literal`: gotowy literał do `PRAGMA key` (hasło w apostrofach albo wyliczony klucz).
+    fn open_encrypted(path: &Path, key_literal: &str) -> Result<Connection, String> {
         let conn = Connection::open(path).map_err(|e| e.to_string())?;
-        conn.execute_batch(&format!("PRAGMA key = {};", dbkey::sql_literal(key))).map_err(|e| e.to_string())?;
+        conn.execute_batch(&format!("PRAGMA key = {key_literal};")).map_err(|e| e.to_string())?;
         // Złe hasło lub uszkodzony plik wychodzą dopiero przy pierwszym odczycie.
         conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?;
         #[cfg(unix)]
@@ -284,7 +311,11 @@ impl Store {
 
     /// Istniejąca baza do odczytu z drugiego procesu (telefon: sprawdzanie poczty w tle). Niczego nie tworzy,
     /// nie migruje ani nie naprawia – to robi tylko aplikacja.
-    pub fn open_reader(dir: &Path, key: &str) -> Store {
+    pub fn open_reader(dir: &Path, key: &str, raw: Option<&str>) -> Store {
+        let lit = match raw.filter(|r| Self::salt(dir).is_some_and(|s| dbkey::raw_matches(r, &s))) {
+            Some(r) => Self::raw_literal(r),
+            None => dbkey::sql_literal(key),
+        };
         let open = || -> Result<Connection, String> {
             if !dbkey::valid_key(key) {
                 return Err("Niepoprawny klucz bazy.".to_string());
@@ -292,7 +323,7 @@ impl Store {
             use rusqlite::OpenFlags;
             let conn = Connection::open_with_flags(dir.join(DB_FILE), OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)
                 .map_err(|e| e.to_string())?;
-            conn.execute_batch(&format!("PRAGMA key = {}; PRAGMA query_only = ON;", dbkey::sql_literal(key))).map_err(|e| e.to_string())?;
+            conn.execute_batch(&format!("PRAGMA key = {lit}; PRAGMA query_only = ON;")).map_err(|e| e.to_string())?;
             conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?;
             Ok(conn)
         };
@@ -312,7 +343,8 @@ impl Store {
         // Kopia pliku bazy przy pierwszym starcie nowej wersji (przed jej otwarciem); błąd nie blokuje startu.
         let _ = crate::dbsafe::snapshot(dir, DB_FILE, env!("CARGO_PKG_VERSION"));
         let path = dir.join(DB_FILE);
-        let conn = match Self::open_encrypted(&path, key) {
+        let lit = dbkey::sql_literal(key);
+        let conn = match Self::open_encrypted(&path, &lit) {
             Ok(c) => c,
             Err(_) if std::fs::metadata(&path).map(|m| m.len() > 0).unwrap_or(false) => {
                 // Klucz nie pasuje (np. wyczyszczony portfel kluczy) lub plik jest uszkodzony.
@@ -321,7 +353,7 @@ impl Store {
                     let from = dir.join(format!("{DB_FILE}{ext}"));
                     let _ = std::fs::rename(&from, dir.join(format!("{DB_FILE}.unreadable{ext}")));
                 }
-                Self::open_encrypted(&path, key)?
+                Self::open_encrypted(&path, &lit)?
             }
             Err(e) => return Err(e),
         };
@@ -391,6 +423,19 @@ impl Store {
         self.set_meta(key, value)
     }
 
+    /// Ostatnio widziana lista skrzynki odbiorczej – pokazywana od razu po uruchomieniu, zanim odpowie serwer.
+    pub fn start_get(&self, key: &str) -> Option<String> {
+        self.meta(&format!("start:{key}"))
+    }
+
+    pub fn start_put(&self, key: &str, json: &str) -> Result<(), String> {
+        self.set_meta(&format!("start:{key}"), json)
+    }
+
+    pub fn start_delete(&self, key: &str) -> Result<(), String> {
+        self.with(|c| c.execute(DELETE_META, [format!("start:{key}")]).map(|_| ()))
+    }
+
     /// Kopia robocza pisanej wiadomości – w zaszyfrowanej bazie (nie w localStorage).
     pub fn backup_set(&self, value: &str) -> Result<(), String> {
         self.set_meta("compose_backup", value)
@@ -438,6 +483,7 @@ impl Store {
         self.with(|c| {
             c.execute(CLEAR_THREADS, [])?;
             c.execute(DELETE_META, [KEY_HISTORY])?;
+            c.execute(START_PURGE, ["start:g:%"])?;
             // zwolnienie miejsca na dysku po usunięciu treści
             let _ = c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
             Ok(())
@@ -1156,5 +1202,43 @@ impl crate::blobmig::BlobDb for Store {
     }
     fn delete(&self, key: &str) -> Result<(), String> {
         self.with(|c| c.execute(DELETE_META, [key]).map(|_| ()))
+    }
+}
+
+#[cfg(test)]
+mod raw_key_tests {
+    use super::*;
+
+    #[test]
+    fn precomputed_key_opens_same_database() {
+        let dir = std::env::temp_dir().join(format!("rm-raw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let key = "k".repeat(43);
+        assert_eq!(Store::salt(&dir), None);
+        {
+            let s = Store::open(&dir, &key);
+            s.start_put("i:a", "[1]").unwrap();
+        }
+        let raw = dbkey::derive_raw(&key, &Store::salt(&dir).unwrap()).unwrap();
+        let t = std::time::Instant::now();
+        {
+            let s = Store::open_with(&dir, &key, Some(&raw));
+            println!("wyliczony klucz: {:?}", t.elapsed());
+            assert_eq!(s.start_get("i:a").as_deref(), Some("[1]"));
+            s.start_put("i:a", "[2]").unwrap();
+        }
+        let t = std::time::Instant::now();
+        assert_eq!(Store::open(&dir, &key).start_get("i:a").as_deref(), Some("[2]"));
+        println!("hasło: {:?}", t.elapsed());
+        assert_eq!(Store::open_reader(&dir, &key, Some(&raw)).start_get("i:a").as_deref(), Some("[2]"));
+        // Zły zapamiętany klucz (ta sama sól) nie odkłada bazy na bok – otwiera ją hasło.
+        let bad = format!("{}{}", "0".repeat(64), &raw[64..]);
+        let s = Store::open_with(&dir, &key, Some(&bad));
+        assert_eq!(s.start_get("i:a").as_deref(), Some("[2]"));
+        s.start_put("g:b", "[]").unwrap();
+        s.clear().unwrap();
+        assert_eq!((s.start_get("g:b"), s.start_get("i:a").is_some()), (None, true));
+        assert!(!dir.join(format!("{DB_FILE}.unreadable")).exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

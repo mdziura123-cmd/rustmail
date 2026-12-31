@@ -18,6 +18,7 @@ mod calwin;
 mod badge;
 mod blocklist;
 mod commands;
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod dbkey;
 mod compose;
 mod dbsafe;
@@ -53,6 +54,28 @@ mod contacts;
 mod consent;
 mod translate;
 mod update;
+
+/// Otwiera bazę. Na telefonie zapamiętuje wyliczony klucz, żeby następne uruchomienia nie liczyły go od nowa.
+fn open_store(dir: &std::path::Path, key: &str) -> store::Store {
+    #[cfg(target_os = "android")]
+    {
+        let raw = secrets::get("db_raw").ok().flatten();
+        let s = store::Store::open_with(dir, key, raw.as_deref());
+        if let Some(salt) = store::Store::salt(dir) {
+            if !raw.is_some_and(|r| dbkey::raw_matches(&r, &salt)) {
+                let key = key.to_string();
+                std::thread::spawn(move || {
+                    if let Some(r) = dbkey::derive_raw(&key, &salt) {
+                        let _ = secrets::set("db_raw", &r);
+                    }
+                });
+            }
+        }
+        s
+    }
+    #[cfg(not(target_os = "android"))]
+    store::Store::open(dir, key)
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -129,7 +152,7 @@ pub fn run() {
                 Err(_) => None,
             };
             let store = match (app.path().app_data_dir(), key) {
-                (Ok(dir), Some(k)) => store::Store::open(&dir.join("cache"), &k),
+                (Ok(dir), Some(k)) => open_store(&dir.join("cache"), &k),
                 _ => store::Store::disabled(),
             };
             app.manage(store);
@@ -208,6 +231,9 @@ pub fn run() {
             imap_io::imap_save_draft,
             imap_io::imap_delete_draft,
             imap_io::imap_counts,
+            imap_io::imap_start,
+            commands::start_cache_get,
+            commands::start_cache_put,
             commands::import_label,
             commands::import_message,
             commands::test_notification,

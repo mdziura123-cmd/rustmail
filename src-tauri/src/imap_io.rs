@@ -263,8 +263,11 @@ impl Conn {
         Ok(news)
     }
 
+    /// Wylogowanie w tle: wynik polecenia jest już znany, więc ekran nie czeka na pożegnanie z serwerem.
     async fn bye(mut self) {
-        let _ = tokio::time::timeout(Duration::from_secs(5), self.cmd("LOGOUT")).await;
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(5), self.cmd("LOGOUT")).await;
+        });
     }
 
     async fn select(&mut self, folder: &str) -> Result<u32, String> {
@@ -357,6 +360,7 @@ pub fn imap_logout(store: State<'_, Store>, account: String) -> Result<(), Strin
     // Wiadomości czekające w kolejce tego konta nie zostają na dysku po wylogowaniu.
     let _ = store.purge_outbox(&outbox_key(&account));
     let _ = store.prio_purge(&format!("i:{account}:"));
+    let _ = store.start_delete(&format!("i:{account}"));
     Ok(())
 }
 
@@ -491,6 +495,39 @@ pub async fn imap_list(store: State<'_, Store>, account: String, folder: String,
         page.rows.retain(|r| !hidden.contains(&r.uid));
     }
     Ok(page)
+}
+
+#[derive(Serialize)]
+pub struct Start {
+    pub folders: Vec<Folder>,
+    /// Folder, z którego jest lista (skrzynka odbiorcza, a bez niej pierwszy).
+    pub folder: String,
+    pub page: Page,
+    pub counts: Vec<Count>,
+}
+
+/// Wszystko, czego potrzebuje pierwszy ekran, w jednym połączeniu z serwerem (foldery, lista, liczniki).
+#[tauri::command]
+pub async fn imap_start(store: State<'_, Store>, account: String) -> Result<Start, String> {
+    let creds = load(&account)?;
+    let mut conn = open(&creds).await?;
+    let res = async {
+        let folders = list_folders(&mut conn).await?;
+        let folder = folders.iter().find(|f| f.role == "inbox").or(folders.first()).map(|f| f.name.clone()).unwrap_or_default();
+        let page = if folder.is_empty() {
+            Page { rows: Vec::new(), next: None, total: 0 }
+        } else {
+            list_inner(&mut conn, &folder, 0).await?
+        };
+        let counts = counts_of(&mut conn, &folders).await.unwrap_or_default();
+        Ok::<Start, String>(Start { folders, folder, page, counts })
+    }
+    .await;
+    conn.bye().await;
+    let mut s = res?;
+    let hidden = store.imap_snooze_hidden(&account.to_ascii_lowercase(), &s.folder);
+    s.page.rows.retain(|r| !hidden.contains(&r.uid));
+    Ok(s)
 }
 
 async fn fetch_rows(conn: &mut Conn, prefix: &str) -> Result<Vec<Row>, String> {
@@ -629,6 +666,10 @@ pub async fn imap_counts(account: String) -> Result<Vec<Count>, String> {
 
 async fn counts_inner(conn: &mut Conn) -> Result<Vec<Count>, String> {
     let folders = list_folders(conn).await?;
+    counts_of(conn, &folders).await
+}
+
+async fn counts_of(conn: &mut Conn, folders: &[Folder]) -> Result<Vec<Count>, String> {
     let mut out = Vec::new();
     for f in folders.iter().filter(|f| f.role == "inbox" || f.role == "spam") {
         let Ok(r) = conn.ok(&format!("STATUS {} (UNSEEN)", p::quote(&f.name)?)).await else { continue };

@@ -344,6 +344,7 @@ export interface ImapAccount { email: string; host: string }
 export interface ImapFolder { name: string; label: string; role: string }
 export interface ImapRow { uid: number; from: string; subject: string; dateMs: number; unread: boolean; starred: boolean; /** Klucz rozmowy (wiadomości z tym samym kluczem to jeden wątek). */ threadKey?: string }
 export interface ImapPage { rows: ImapRow[]; next: number | null; total: number }
+export interface ImapStart { folders: ImapFolder[]; folder: string; page: ImapPage; counts: { name: string; unseen: number }[] }
 /** Gdzie trafiła wiadomość po przeniesieniu (do cofnięcia). */
 export interface ImapActOut { folder?: string | null; uid?: number | null }
 

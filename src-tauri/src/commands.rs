@@ -1576,3 +1576,27 @@ pub async fn contacts_harvest(state: State<'_, AppState>, store: State<'_, Store
     let items: Vec<(contacts::Addr, i64)> = found.into_iter().map(|(email, (name, n))| (contacts::Addr { email, name }, n)).collect();
     store.contacts_learn(&items)
 }
+
+/// Lista pokazywana od razu po uruchomieniu. Leży w zaszyfrowanej bazie i znika przy wylogowaniu konta.
+fn start_key(key: &str) -> Result<(), String> {
+    if (key.starts_with("i:") || key.starts_with("g:")) && key.len() <= 200 {
+        Ok(())
+    } else {
+        Err("Niepoprawny klucz.".to_string())
+    }
+}
+
+#[tauri::command]
+pub fn start_cache_get(store: State<'_, Store>, key: String) -> Result<Option<String>, String> {
+    start_key(&key)?;
+    Ok(store.start_get(&key))
+}
+
+#[tauri::command]
+pub fn start_cache_put(store: State<'_, Store>, key: String, json: String) -> Result<(), String> {
+    start_key(&key)?;
+    if json.len() > 300_000 {
+        return Err("Lista jest za duża.".to_string());
+    }
+    store.start_put(&key, &json)
+}
