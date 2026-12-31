@@ -5,6 +5,9 @@ export interface AppInfo {
   appimage: boolean;
 }
 
+/** Android: czy system pozwala pokazywać powiadomienia i czy kategoria „Nowa poczta” jest włączona. */
+export interface NotifyStatus { allowed: boolean; channel: boolean }
+
 export interface AuthStatus {
   configured: boolean;
   builtin?: boolean;

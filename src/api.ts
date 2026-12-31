@@ -9,7 +9,7 @@ import type {
   SyncResult, ThreadPage, UpdateInfo, UpdateState,
   SpamConfig, SpamLogEntry, SpamScanOutcome, SpamStatus, TrainItem,
   ImapAccount, ImapActOut, ImapFolder, ImapMsg, ImapPage, MailSource,
-  PgpImport, PgpKey, PgpOpened, PgpRecipients, PgpStatus,
+  NotifyStatus, PgpImport, PgpKey, PgpOpened, PgpRecipients, PgpStatus,
 } from "./types";
 
 /** Lista nie może wisieć w nieskończoność: po limicie czasu pokazujemy błąd zamiast pustego ekranu. */
@@ -142,6 +142,10 @@ export const api = {
   importMessage: (dataBase64: string, labelId: string) => invoke<string>("import_message", { dataBase64, labelId }),
   setThreadLabel: (id: string, label: string, add: boolean) =>
     invoke<void>("set_thread_label", { id, label, add }),
+  notifyStatus: () => invoke<NotifyStatus>("notify_status"),
+  /** Android: pyta o zgodę na powiadomienia, a gdy system już nie pyta – otwiera ustawienia. */
+  notifyAsk: () => invoke<void>("notify_ask"),
+  notifySettings: () => invoke<void>("notify_settings"),
   testNotification: () => invoke<void>("test_notification"),
   /** Android: kolor pasków systemu (stanu i nawigacji) zgodny z motywem. */
   setSystemBars: (color: string, dark: boolean) => invoke<void>("set_system_bars", { color, dark }),

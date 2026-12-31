@@ -1187,13 +1187,46 @@ pub async fn set_thread_label(state: State<'_, AppState>, id: String, label: Str
 
 /// Własne powiadomienie z interfejsu (np. powrót odłożonej wiadomości).
 #[tauri::command]
-pub fn show_notification(title: String, body: String) -> Result<(), String> {
-    notify::send(&title, &body)
+pub async fn show_notification(title: String, body: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || notify::send(&title, &body)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn test_notification() -> Result<(), String> {
-    notify::send("RustMail", "Powiadomienia działają.")
+pub async fn test_notification() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(|| notify::send("RustMail", "Powiadomienia działają.")).await.map_err(|e| e.to_string())?
+}
+
+/// Stan powiadomień w systemie (telefon). Na komputerze zawsze „dozwolone”.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct NotifyStatus {
+    pub allowed: bool,
+    pub channel: bool,
+}
+
+#[tauri::command]
+pub async fn notify_status() -> Result<NotifyStatus, String> {
+    #[cfg(target_os = "android")]
+    return tauri::async_runtime::spawn_blocking(crate::android::notify_status).await.map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "android"))]
+    Ok(NotifyStatus { allowed: true, channel: true })
+}
+
+/// Telefon: prośba o zgodę na powiadomienia (albo ekran ustawień, gdy Android już nie pyta).
+#[tauri::command]
+pub async fn notify_ask() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    return tauri::async_runtime::spawn_blocking(crate::android::notify_ask).await.map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "android"))]
+    Ok(())
+}
+
+/// Telefon: ustawienia kategorii „Nowa poczta” (dźwięk, wibracje, ekran blokady).
+#[tauri::command]
+pub async fn notify_settings() -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    return tauri::async_runtime::spawn_blocking(crate::android::notify_settings).await.map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "android"))]
+    Ok(())
 }
 
 // ---------- Etap 9: kolejka wysyłania ----------

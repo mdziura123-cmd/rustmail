@@ -1,3 +1,4 @@
+import { IS_ANDROID } from "./platform";
 // Dźwięk nowej wiadomości: syntezowany w locie (bez plików dźwiękowych). Trzy brzmienia do wyboru.
 export type SoundId = "off" | "1" | "2" | "3";
 export const SOUNDS: { id: SoundId; label: string }[] = [
@@ -30,7 +31,8 @@ let ctx: AudioContext | null = null;
 
 /** Odtwarza wybrany dźwięk. Błędy (brak urządzenia audio) są po cichu pomijane. */
 export function playSound(id: SoundId) {
-  if (id === "off") return;
+  // Na Androidzie dźwięk gra system razem z powiadomieniem (ustawienia kategorii „Nowa poczta”).
+  if (id === "off" || IS_ANDROID) return;
   try {
     const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AC) return;

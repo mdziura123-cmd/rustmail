@@ -237,7 +237,7 @@ export default function App() {
   const [flags, setFlags] = useState<Record<string, string>>({});
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [notifyOn, setNotifyOn] = useState(() => load(LS.notify, "0") === "1");
+  const [notifyOn, setNotifyOn] = useState(() => load(LS.notify, IS_ANDROID ? "1" : "0") === "1");
   // Domyślnie poczta jest sprawdzana w tle tylko dla konta, na którym pracujesz.
   const [activeOnly, setActiveOnly] = useState(() => load(LS.active, "1") === "1");
   const [notifyContent, setNotifyContent] = useState(() => load(LS.content, "1") === "1");

@@ -191,6 +191,60 @@ class RustMailPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
+    private fun manager(): NotificationManager? = activity.getSystemService(NotificationManager::class.java)
+
+    private fun ensureChannel() {
+        val nm = manager() ?: return
+        if (nm.getNotificationChannel(channelId) == null) {
+            nm.createNotificationChannel(NotificationChannel(channelId, "Nowa poczta", NotificationManager.IMPORTANCE_DEFAULT))
+        }
+    }
+
+    @Command
+    fun notifyStatus(invoke: Invoke) {
+        ensureChannel()
+        val ch = manager()?.getNotificationChannel(channelId)
+        val r = JSObject()
+        r.put("allowed", NotificationManagerCompat.from(activity).areNotificationsEnabled())
+        r.put("channel", ch == null || ch.importance != NotificationManager.IMPORTANCE_NONE)
+        invoke.resolve(r)
+    }
+
+    @Command
+    fun notifyAsk(invoke: Invoke) {
+        val perm = Manifest.permission.POST_NOTIFICATIONS
+        // Po odmowie Android pokazuje pytanie jeszcze najwyżej raz (wtedy rationale = true); potem zostają tylko ustawienia.
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(activity, perm) != PackageManager.PERMISSION_GRANTED &&
+            ActivityCompat.shouldShowRequestPermissionRationale(activity, perm)
+        ) {
+            activity.runOnUiThread { ActivityCompat.requestPermissions(activity, arrayOf(perm), 7301) }
+            invoke.resolve()
+            return
+        }
+        openSettings(invoke, Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS))
+    }
+
+    @Command
+    fun notifySettings(invoke: Invoke) {
+        ensureChannel()
+        val i = if (NotificationManagerCompat.from(activity).areNotificationsEnabled()) {
+            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_CHANNEL_ID, channelId)
+        } else {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+        }
+        openSettings(invoke, i)
+    }
+
+    private fun openSettings(invoke: Invoke, i: Intent) {
+        try {
+            activity.startActivity(i.putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            invoke.resolve()
+        } catch (e: Exception) {
+            invoke.reject("Nie można otworzyć ustawień powiadomień Androida.")
+        }
+    }
+
     @SuppressLint("MissingPermission")
     @Command
     fun notify(invoke: Invoke) {
@@ -201,12 +255,7 @@ class RustMailPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.reject("Brak zgody na powiadomienia (Ustawienia Androida → Aplikacje → RustMail → Powiadomienia).")
             return
         }
-        if (Build.VERSION.SDK_INT >= 26) {
-            val nm = activity.getSystemService(NotificationManager::class.java)
-            if (nm != null && nm.getNotificationChannel(channelId) == null) {
-                nm.createNotificationChannel(NotificationChannel(channelId, "Nowa poczta", NotificationManager.IMPORTANCE_DEFAULT))
-            }
-        }
+        ensureChannel()
         val launch = activity.packageManager.getLaunchIntentForPackage(activity.packageName)
             ?: Intent(activity, activity.javaClass)
         launch.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)

@@ -95,3 +95,15 @@ pub fn set_bars(color: &str, dark: bool) -> Result<(), String> {
 pub fn move_to_back() -> Result<(), String> {
     call::<serde_json::Value>("moveToBack", serde_json::json!({})).map(|_| ())
 }
+
+pub fn notify_status() -> Result<crate::commands::NotifyStatus, String> {
+    call("notifyStatus", serde_json::json!({}))
+}
+
+pub fn notify_ask() -> Result<(), String> {
+    call::<serde_json::Value>("notifyAsk", serde_json::json!({})).map(|_| ())
+}
+
+pub fn notify_settings() -> Result<(), String> {
+    call::<serde_json::Value>("notifySettings", serde_json::json!({})).map(|_| ())
+}

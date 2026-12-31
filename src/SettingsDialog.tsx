@@ -16,6 +16,8 @@ import { getMailDark, setMailDark } from "./readerPrefs";
 import { AutoReplySettings } from "./AutoReplySettings";
 import { getProvider, PROVIDERS, setProvider, type Provider } from "./translateProviders";
 import type { Account, ImapAccount } from "./types";
+import { IS_ANDROID } from "./platform";
+import { AndroidNotify } from "./AndroidNotify";
 
 export type SettingsTarget = "signature" | "senders" | "offline" | "spam" | "import" | "addGmail" | "addImap";
 
@@ -54,7 +56,7 @@ interface Props {
 // Kategorie w bocznym pasku. Ikony to proste ścieżki SVG (24×24, sam obrys), kolor bierze się z motywu.
 const TABS = [
   { id: "general", label: "Wygląd", icon: "M12 3a9 9 0 1 0 0 18c1 0 1.5-.7 1.5-1.5 0-1.2-1-1.5-1-2.5S13.3 15 14.5 15H17a4 4 0 0 0 4-4c0-4.4-4-8-9-8zM7.5 11h.01M10 7.5h.01M14.5 7.5h.01" },
-  { id: "notify", label: "Powiadomienia i tło", icon: "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10 21h4" },
+  { id: "notify", label: IS_ANDROID ? "Powiadomienia" : "Powiadomienia i tło", icon: "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10 21h4" },
   { id: "accounts", label: "Konta", icon: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8M4 21c0-4 4-6 8-6s8 2 8 6" },
   { id: "mail", label: "Poczta", icon: "M3 6h18v12H3zM3 7l9 7 9-7" },
   { id: "contacts", label: "Książka adresów", icon: "M5 3h13v18H5zM3 7h4M3 12h4M3 17h4M11.5 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4M8.5 16c0-1.7 1.4-3 3-3s3 1.3 3 3" },
@@ -417,7 +419,18 @@ export function SettingsDialog(p: Props) {
                 </Card>
               </>
             )}
-            {tab === "notify" && (
+            {tab === "notify" && IS_ANDROID && (
+              <>
+                <Card title="Nowa poczta">
+                  <AndroidNotify on={p.notify} content={p.content} onToggle={p.onNotify} onContent={p.onContent} />
+                </Card>
+                <Card title="Sprawdzanie poczty">
+                  <Check checked={p.activeOnly} onChange={p.onActiveOnly}>Sprawdzaj tylko konto, na którym pracuję</Check>
+                  <p className="hint">Poczta jest sprawdzana co minutę, gdy RustMail jest otwarty. Po schowaniu lub zamknięciu aplikacji Android może ją uśpić – wtedy powiadomienia i przypomnienia z kalendarza przyjdą dopiero po jej otwarciu.</p>
+                </Card>
+              </>
+            )}
+            {tab === "notify" && !IS_ANDROID && (
               <>
                 <Card title="Powiadomienia">
                   <Check checked={p.notify} onChange={p.onNotify}>Powiadomienia pulpitowe o nowych wiadomościach</Check>
