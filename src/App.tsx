@@ -488,7 +488,9 @@ export default function App() {
     else imap.refresh();
   };
 
+  const [sentTick, setSentTick] = useState(0);
   const onSent = (info: { warning?: string | null }) => {
+    setSentTick((n) => n + 1);
     setCompose(null);
     showToast(info.warning ? info.warning : "Wiadomość wysłana.");
     imap.refresh();
@@ -1232,7 +1234,7 @@ export default function App() {
                 dateMs={imap.rows.find((r) => r.uid === imapUid)?.dateMs ?? null}
                 keys={imapSel.size === 0} pending={readerPending} onPendingDone={h.pendingDone}
                 notice={restore && layout !== "narrow" ? restoreNote : null}
-                onBack={layout === "narrow" ? h.back : undefined} thread={thread} onOpenUid={h.openUid}
+                onBack={layout === "narrow" ? h.back : undefined} thread={thread} onOpenUid={h.openUid} sent={sentTick}
                 onCompose={h.composeFrom} onQuickReply={h.quickReply} onMail={h.mailTo} onSearchFrom={h.searchFrom}
                 onSender={h.sender} onSenderSpam={h.senderSpam} onCalendar={h.calendar} onEditDraft={h.editDraft}
                 onMove={h.move} onChanged={h.changed} />

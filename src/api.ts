@@ -4,7 +4,7 @@ import { protectEmoji } from "./emoji";
 const keepEmoji = (s: string | null | undefined) => stripEmoji(protectEmoji(s ?? ""));
 import type { Place, WeatherData } from "./weather";
 import type {
-  AppInfo, BgMode, CacheStatus, CalEvent, FlushResult, GmailNotice, ImapAccount, ImapActOut, ImapFolder, ImapMsg, ImapPage, ImapRow,
+  AppInfo, BgMode, CacheStatus, CalEvent, FlushResult, GmailNotice, ImapAccount, ImapActOut, ImapFolder, ImapMsg, ImapPage, ImapRow, TalkItem,
   ImapStart, MailPreset, MailServers, MailSource, NotifyStatus, OutboxItem, OutgoingMessage, PgpImport, PgpKey, PgpOpened,
   PgpRecipients, PgpStatus, SavedFile, SchedItem, SenderLists, SpamConfig, SpamLogEntry, SpamScanOutcome, SpamStatus, TrainItem,
   UpdateInfo, UpdateState,
@@ -106,6 +106,10 @@ export const api = {
   imapCheck: (account: string, folder: string, uid: number, messageId: string) =>
     invoke<{ same: boolean; starred: boolean }>("imap_check", { account, folder, uid, messageId }),
   imapPrefetch: (account: string, folder: string, uid: number) => invoke<boolean>("imap_prefetch", { account, folder, uid }),
+  /** Pozostałe wiadomości rozmowy (do dymków), także własne odpowiedzi z „Wysłanych”. */
+  imapTalk: (account: string, folder: string, uids: number[], messageId: string, references: string) =>
+    invoke<TalkItem[]>("imap_talk", { account, folder, uids, messageId, references })
+      .then((l) => l.map((i) => ({ ...i, from: cleanDisplay(i.from, 200), msg: i.msg ? cleanMsg(i.msg) : null }))),
   imapAct: (account: string, folder: string, uid: number, action: string) => invoke<ImapActOut>("imap_act", { account, folder, uid, action }),
   /** Jedna akcja na wielu wiadomościach folderu, jednym poleceniem. */
   imapActMany: (account: string, folder: string, uids: number[], action: string) => invoke<ImapActOut>("imap_act_many", { account, folder, uids, action }),

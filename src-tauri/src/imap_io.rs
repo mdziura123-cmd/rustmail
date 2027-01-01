@@ -33,6 +33,7 @@ mod read;
 mod moves;
 mod poll;
 mod send;
+mod talk;
 mod idle;
 #[cfg(test)]
 mod tests;
@@ -46,6 +47,7 @@ pub use read::*;
 pub use moves::*;
 pub use poll::*;
 pub use send::*;
+pub use talk::*;
 pub use idle::*;
 
 const KEY: &str = "imap_accounts";

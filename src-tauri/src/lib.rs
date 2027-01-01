@@ -217,6 +217,7 @@ pub fn run() {
             imap_io::imap_get_cached,
             imap_io::imap_check,
             imap_io::imap_prefetch,
+            imap_io::imap_talk,
             imap_io::imap_search,
             imap_io::imap_send,
             imap_io::imap_outbox_queue,

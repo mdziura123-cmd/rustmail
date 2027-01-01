@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, errText } from "./api";
 import { Attachments } from "./Attachments";
 import { MessageBody } from "./MessageBody";
@@ -9,7 +9,7 @@ import { MuteButton } from "./MuteButton";
 import { SenderSpamButton } from "./SenderSpamButton";
 import type { ImapMsg, ImapRow } from "./types";
 import { commandFor, isTypingTarget } from "./shortcuts";
-import { fmtDate, fmtFull } from "./util";
+import { fmtFull } from "./util";
 import { ActIcon } from "./ActIcon";
 import { imapPrioKey } from "./prioSort";
 import { prio } from "./prio";
@@ -23,6 +23,7 @@ import { ContactCard } from "./ContactCard";
 import { senderName } from "./people";
 import { IS_ANDROID } from "./platform";
 import { emailOf, toView } from "./mailView";
+import { TalkBubble, useTalk } from "./Talk";
 
 interface ReaderProps {
   /** Zmienia się po zmianie sposobu pokazywania tekstu (tryb biurowy). */
@@ -36,6 +37,8 @@ interface ReaderProps {
   /** Pozostałe wiadomości tej rozmowy w folderze (od najnowszej) i otwieranie jednej z nich. */
   thread?: ImapRow[];
   onOpenUid?: (uid: number) => void;
+  /** Licznik wysłanych wiadomości: po wysłaniu odpowiedzi jej dymek pojawia się w rozmowie. */
+  sent: number;
   /** Szybka odpowiedź spod wiadomości (tekst, czy wszystkim, czy wysłać od razu). */
   onQuickReply?: (m: ImapMsg, text: string, all: boolean, send: boolean) => void;
   /** Przycisk „Wróć do listy” w wąskim układzie okna. */
@@ -68,7 +71,7 @@ interface ReaderProps {
   onSenderSpam?: (moved: number) => void;
 }
 
-export const ImapReader = memo(function ImapReader({ notice, onSender, account, folder, role, uid, dateMs, onChanged, onCompose, onCalendar, onMove, onEditDraft, pending, onPendingDone, onMail, onSenderSpam, keys = true, onBack, onQuickReply, thread, onOpenUid, onSearchFrom }: ReaderProps) {
+export const ImapReader = memo(function ImapReader({ notice, onSender, account, folder, role, uid, dateMs, onChanged, onCompose, onCalendar, onMove, onEditDraft, pending, onPendingDone, onMail, onSenderSpam, keys = true, onBack, onQuickReply, thread, onOpenUid, onSearchFrom, sent }: ReaderProps) {
   const [msg, setMsg] = useState<ImapMsg | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -164,6 +167,26 @@ export const ImapReader = memo(function ImapReader({ notice, onSender, account, 
     return () => window.removeEventListener("keydown", h);
   }, []);
 
+  // Rozmowa w dymkach. Nieprzeczytane, których treść widać w dymkach, stają się przeczytane.
+  const talk = useTalk(account, folder, role, msg && msg.uid === uid ? msg : null, thread, sent, (uids) => {
+    api.imapActMany(account, folder, uids, "read").then(() => uids.forEach((u) => changed.current(u, { unread: false }, account, folder))).catch(() => undefined);
+  });
+  const chat = talk.length > 0;
+  const older = msg ? talk.filter((b) => b.dateMs <= msg.dateMs) : [];
+  const newer = msg ? talk.filter((b) => b.dateMs > msg.dateMs) : [];
+  const bubbleOf = (b: (typeof talk)[number]) => <TalkBubble key={b.key} b={b} onOpen={b.folder === folder ? onOpenUid : undefined} />;
+  // Otwarta wiadomość zostaje w polu widzenia, gdy nad nią pojawiają się starsze dymki (dopóki ktoś sam nie przewinie).
+  const here = useRef<HTMLElement>(null);
+  const moved = useRef(false);
+  useEffect(() => { moved.current = false; }, [uid]);
+  const above = older.map((b) => b.key + (b.msg === undefined ? "" : "+")).join();
+  useLayoutEffect(() => {
+    const el = here.current, box = el?.closest<HTMLElement>(".reader");
+    if (!el || !box || !above || moved.current) return;
+    const scroller = [box, ...box.querySelectorAll<HTMLElement>(".thread")].find((x) => x.scrollHeight > x.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(x).overflowY));
+    if (scroller) el.scrollIntoView({ block: el.offsetHeight > scroller.clientHeight * 0.6 ? "start" : "center" });
+  }, [above, talk, msg?.uid]);
+
   // Wiadomość ocenioną jako bardzo podejrzana pokazujemy w trybie ścisłym, dopóki
   // użytkownik nie uzna jej za bezpieczną.
   const strict = !!msg && !msg.dismissed && msg.risk?.level === "high";
@@ -176,7 +199,7 @@ export const ImapReader = memo(function ImapReader({ notice, onSender, account, 
   };
 
   return (
-    <main className="reader" aria-label="Wiadomość">
+    <main className="reader" aria-label="Wiadomość" onWheel={() => { moved.current = true; }} onTouchMove={() => { moved.current = true; }}>
       {uid !== null && (
         <ReaderBar onBack={onBack}>
           {msg && (
@@ -206,21 +229,9 @@ export const ImapReader = memo(function ImapReader({ notice, onSender, account, 
             <h2>{msg.subject || "(bez tematu)"}</h2>
           </header>
           <RiskBanner messages={[toView(msg)]} dismissed={!!msg.dismissed} onSafe={(safe) => void markSafe(safe)} />
-          {thread && thread.length > 1 && onOpenUid && (
-            <nav className="thr-strip" aria-label="Wiadomości tej rozmowy">
-              <span className="thr-label">Rozmowa ({thread.length}):</span>
-              {[...thread].reverse().map((t) => (
-                <button key={t.uid} className={"thr-item" + (t.uid === msg.uid ? " current" : "") + (t.unread ? " unread" : "")}
-                  aria-current={t.uid === msg.uid} disabled={t.uid === msg.uid} onClick={() => onOpenUid(t.uid)}
-                  title={`${t.from} – ${fmtFull(t.dateMs)}`}>
-                  <span className="thr-from">{senderName(t.from)}</span>
-                  <span className="thr-date">{fmtDate(t.dateMs)}</span>
-                </button>
-              ))}
-            </nav>
-          )}
-          <div className="thread">
-            <article className={"bubble received wide" + (!msg.dismissed && msg.risk && msg.risk.level !== "none" ? " risk-" + msg.risk.level : "")}>
+          <div className={"thread" + (chat ? " talk" : "")} aria-label={chat ? `Rozmowa, wiadomości: ${talk.length + 1}` : undefined}>
+            {older.map(bubbleOf)}
+            <article ref={here} className={"bubble received wide" + (chat && role === "sent" ? " mine" : "") + (!msg.dismissed && msg.risk && msg.risk.level !== "none" ? " risk-" + msg.risk.level : "")}>
               <div className="bubble-head">
                 <ContactCard name={senderName(msg.from)} email={emailOf(msg.from)}
                   onWrite={onMail ? (a) => onMail(a, "", "") : undefined} onSearch={onSearchFrom} />
@@ -248,6 +259,7 @@ export const ImapReader = memo(function ImapReader({ notice, onSender, account, 
                 />
               </PgpMessage>
             </article>
+            {newer.map(bubbleOf)}
             {onQuickReply && !onBack && role !== "drafts" && role !== "sent" && (
               <QuickReply key={msg.uid} to={senderName(msg.from)} canAll={Boolean(msg.cc.trim()) || msg.to.includes(",")}
                 onSend={(text, all, send) => onQuickReply(msg, text, all, send)} />

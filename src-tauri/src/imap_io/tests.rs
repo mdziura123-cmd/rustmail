@@ -318,6 +318,30 @@ mod live_tests {
         assert!(heads().lock().unwrap().keys().all(|k| k.0 != c.email));
     }
 
+    /// Rozmowa: odpowiedzi z „Wysłanych” trafiają do dymków, a podobne identyfikatory i inne wątki – nie.
+    #[tokio::test]
+    #[ignore]
+    async fn conversation_joins_both_sides() {
+        let c = creds("", "tajne", Sec::Tls);
+        let mut conn = connect(&c).await.unwrap();
+        let sent = folders_of(&mut conn).await.unwrap().into_iter().find(|f| f.role == "sent").unwrap().name;
+        let mail = |id: &str, head: &str, text: &str| format!("From: Jan <jan@rmtest.pl>\r\nSubject: Re: plan\r\nDate: Fri, 01 Jan 2027 10:00:00 +0100\r\nMessage-ID: <{id}>\r\nContent-Type: text/plain; charset=utf-8\r\n{head}\r\n{text}").into_bytes();
+        append_msg(&mut conn, "INBOX", "", None, &mail("tk1@x.pl", "", "pytanie")).await.unwrap();
+        append_msg(&mut conn, "INBOX", "", None, &mail("tk3@x.pl", "References: <tk1@x.pl> <tk2@x.pl>\r\n", "dziękuję")).await.unwrap();
+        append_msg(&mut conn, &sent, "\\Seen", None, &mail("tk2@x.pl", "In-Reply-To: <tk1@x.pl>\r\n", "moja odpowiedź")).await.unwrap();
+        append_msg(&mut conn, &sent, "\\Seen", None, &mail("inne@x.pl", "References: <tk1@x.pl.inny>\r\n", "obcy wątek")).await.unwrap();
+        let page = list_inner(&mut conn, "INBOX", 0).await.unwrap();
+        let (last, first) = (page.rows[0].uid, page.rows[1].uid);
+        let t = talk_inner(&mut conn, &c, "INBOX", &[first], "<tk3@x.pl>", "<tk1@x.pl> <tk2@x.pl>", &|_, _| None).await.unwrap();
+        let seen: Vec<_> = t.iter().map(|i| (i.mine, i.msg.as_ref().unwrap().text.trim().to_string())).collect();
+        assert_eq!(seen, [(false, "pytanie".to_string()), (true, "moja odpowiedź".to_string())]);
+        assert!(list_inner(&mut conn, "INBOX", 0).await.unwrap().rows.iter().take(2).all(|r| r.unread));
+        // Z drugiej strony: otwarta własna odpowiedź pokazuje obie wiadomości odebrane, nie jako własne.
+        let t = talk_inner(&mut conn, &c, &sent, &[], "<tk2@x.pl>", "<tk1@x.pl>", &|_, _| None).await.unwrap();
+        assert!(t.len() == 2 && t.iter().all(|i| !i.mine && i.folder == "INBOX"));
+        act_inner(&mut conn, "INBOX", &[first, last], "trash").await.unwrap();
+    }
+
     #[tokio::test]
     #[ignore]
     async fn sends_and_keeps_a_copy() {

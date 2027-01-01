@@ -246,6 +246,9 @@ export interface ImapRow { uid: number; from: string; subject: string; dateMs: n
 /** `offline`: lista z pamięci tego urządzenia, bo nie ma połączenia. */
 export interface ImapPage { rows: ImapRow[]; next: number | null; total: number; offline?: boolean }
 export interface ImapStart { folders: ImapFolder[]; folder: string; page: ImapPage; counts: { name: string; unseen: number }[] }
+/** Wiadomość w dymku rozmowy. `msg` = null: za duża do podglądu, widać ją po otwarciu. */
+export interface TalkItem { folder: string; mine: boolean; uid: number; from: string; date_ms: number; msg: ImapMsg | null }
+
 /** Gdzie trafiły wiadomości po przeniesieniu: pary (stary, nowy numer), do cofnięcia. */
 export interface ImapActOut { folder?: string | null; uids: [number, number][] }
 
