@@ -451,6 +451,11 @@ impl Store {
         .flatten()
     }
 
+    /// Usuwa kopie wiadomości folderu, w którym serwer przenumerował wiadomości.
+    pub fn mail_purge_folder(&self, account: &str, folder: &str) -> Result<(), String> {
+        self.with(|c| c.execute("DELETE FROM mails WHERE account = ?1 AND folder = ?2", [account, folder]).map(|_| ()))
+    }
+
     /// Szukanie w zapisanych kopiach folderu: muszą wystąpić wszystkie słowa. Zwraca wiersze listy (JSON), od najnowszych.
     pub fn mail_search(&self, account: &str, folder: &str, query: &str) -> Result<Vec<String>, String> {
         let words: Vec<String> = query.to_lowercase().split_whitespace().take(10).map(str::to_string).collect();

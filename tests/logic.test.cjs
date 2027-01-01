@@ -253,3 +253,33 @@ test("przypomnienia kalendarza dla telefonu", () => {
   assert.deepEqual(list.slice(0, 2).map((r) => [r.event.id, r.at - now]), [[3, 15 * 60000], [1, 45 * 60000]]);
   assert.ok(list.every((r) => r.event.id === 1 || r.event.id === 3));
 });
+
+// ---------- Wspólna skrzynka ----------
+const uni = lib("unified");
+
+test("numery wspólnej listy prowadzą do właściwego konta", () => {
+  const a = uni.virt("a@wp.pl", "INBOX", 7), b = uni.virt("b@x.pl", "Odebrane", 7), max = uni.virt("b@x.pl", "Odebrane", 4294967295);
+  assert.ok(a !== b && Number.isSafeInteger(max));
+  assert.equal(uni.virt("a@wp.pl", "INBOX", 7), a);
+  assert.deepEqual(uni.real("*", "*", a), { account: "a@wp.pl", folder: "INBOX", uid: 7 });
+  assert.deepEqual(uni.real("*", "*", max), { account: "b@x.pl", folder: "Odebrane", uid: 4294967295 });
+  assert.deepEqual(uni.real("c@x.pl", "Kosz", 9), { account: "c@x.pl", folder: "Kosz", uid: 9 });
+  const g = uni.byPlace("*", "*", [a, b, uni.virt("a@wp.pl", "INBOX", 8)]);
+  assert.deepEqual(g.map((x) => [x.account, x.folder, x.uids]), [["a@wp.pl", "INBOX", [7, 8]], ["b@x.pl", "Odebrane", [7]]]);
+  assert.equal(lib("prioSort").imapPrioKey("*", "*", b), "i:b@x.pl:Odebrane:7");
+});
+
+test("wspólna lista bez luk między kontami i bez mieszania rozmów", () => {
+  const row = (uid, dateMs) => ({ uid, dateMs, from: "", subject: "", unread: false, starred: false, threadKey: "t" });
+  const part = (account, next, ...rows) => ({ account, folder: "I", next, rows: uni.toShared(account, "I", rows) });
+  const a = part("a@x.pl", 2, row(1, 100), row(2, 90)), b = part("b@y.pl", null, row(1, 95), row(2, 10));
+  const m = uni.merge([a, b]);
+  // Wiadomość z datą 10 czeka: konto „a” może mieć jeszcze niewczytane między 90 a 10.
+  assert.deepEqual(m.rows.map((r) => r.dateMs), [100, 95, 90]);
+  assert.equal(m.more, true);
+  assert.equal(uni.nextPart([a, b]).account, "a@x.pl");
+  assert.deepEqual(uni.merge([{ ...a, next: null }, b]).rows.map((r) => r.dateMs), [100, 95, 90, 10]);
+  assert.equal(lib("threads").groupRows(m.rows).length, 2);
+  assert.equal(uni.accLabel("a@x.pl", ["a@x.pl", "b@y.pl"]), "x.pl");
+  assert.equal(uni.accLabel("a@x.pl", ["a@x.pl", "b@x.pl"]), "a@x.pl");
+});

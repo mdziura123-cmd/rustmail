@@ -21,9 +21,11 @@ import { UpdateDialog } from "./UpdateDialog";
 import { trainImap } from "./imapTrain";
 import { LockScreen } from "./LockScreen";
 import { appLock, bindAppLock, getIdleMinutes, idleExpired, setIdleMinutes, useAppLock } from "./appLock";
-import { folderDisplay, ImapListPane, ImapReader, ImapSidebarNav, toView, useImapView } from "./ImapPanes";
+import { folderDisplay, forgetLists, ImapListPane, ImapSidebarNav, useImapView } from "./ImapPanes";
+import { toView } from "./mailView";
+import { ALL, byPlace, real, virt } from "./unified";
+import { prefetchOn } from "./readAhead";
 import { buildForward, buildNew, buildReply, escapeHtml, type ComposeInit } from "./replyLogic";
-import { sanitizeHtml } from "./sanitize";
 import { StatusBar } from "./StatusBar";
 import { updateGate, useUpdater } from "./useUpdater";
 import { fmtFull } from "./util";
@@ -48,7 +50,7 @@ import { getBusiness, cssZoom } from "./display";
 import type { Cmd } from "./CommandPalette";
 import { addSaved, getSaved, removeSaved } from "./savedSearches";
 import { quickHtml } from "./QuickReply";
-import { getThreadView, threadOf } from "./threads";
+import { getThreadView, groupRows, threadOf } from "./threads";
 import { dropTarget, swipeRow, type DragMail, type RowAct } from "./rowExtras";
 
 // Okna otwierane na żądanie: ich kod nie jest czytany przy starcie, tylko chwilę później, gdy nic się nie dzieje.
@@ -63,6 +65,8 @@ const WeatherDialog = later(() => import("./WeatherDialog").then((m) => m.Weathe
 const CommandPalette = later(() => import("./CommandPalette").then((m) => m.CommandPalette));
 const ImapLogin = later(() => import("./ImapLogin").then((m) => m.ImapLogin));
 const GmailGone = later(() => import("./GmailGone").then((m) => m.GmailGone));
+const loadReader = () => import("./ImapReader").then((m) => m.ImapReader);
+const ImapReader = later(loadReader);
 const Compose = later(() => import("./Compose").then((m) => m.Compose));
 const CalendarDialog = later(() => import("./Calendar").then((m) => m.CalendarDialog));
 
@@ -184,7 +188,19 @@ export default function App() {
   const [imapSel, setImapSel] = useState<Set<number>>(new Set());
   const imapAnchor = useRef<number | null>(null);
   const imapAccount = view ? view.slice(5) : null;
-  const imap = useImapView(imapAccount);
+  const isAll = imapAccount === ALL;
+  const accEmails = useMemo(() => imapAccs.map((a) => a.email), [imapAccs]);
+  const imapRef = useRef(imapAccs);
+  imapRef.current = imapAccs;
+  const imap = useImapView(imapAccount, accEmails);
+  /** Otwarta wiadomość: prawdziwe konto, folder i numer (na wspólnej liście numery są rozszerzone). */
+  const open = useMemo(() => (imapUid === null || !imapAccount ? null : real(imapAccount, imap.folder, imapUid)), [imapAccount, imap.folder, imapUid]);
+  /** Konto, z którego domyślnie pisze się nową wiadomość (na wspólnej liście: ostatnio otwarte albo pierwsze). */
+  const lastAcc = useRef(load("rm.lastacc", ""));
+  useEffect(() => { if (imapAccount && !isAll) { lastAcc.current = imapAccount; save("rm.lastacc", imapAccount); } }, [imapAccount, isAll]);
+  const homeAcc = !isAll ? imapAccount : open?.account ?? (accEmails.includes(lastAcc.current) ? lastAcc.current : accEmails[0] ?? null);
+  const homeView = homeAcc ? "imap:" + homeAcc : "";
+  useEffect(() => { const t = window.setTimeout(() => void loadReader(), startDelay(900)); return () => window.clearTimeout(t); }, []);
   const changeView = (v: string) => {
     setView(v); save(LS.view, v); setImapUid(null); setImapSel(new Set());
   };
@@ -193,7 +209,7 @@ export default function App() {
   }, []);
   useEffect(() => {
     if (!imapLoaded) return;
-    if (!imapAccs.some((a) => a.email === imapAccount)) changeView(imapAccs.length ? "imap:" + imapAccs[0].email : "");
+    if (imapAccount === ALL ? imapAccs.length < 2 : !imapAccs.some((a) => a.email === imapAccount)) changeView(imapAccs.length ? "imap:" + imapAccs[0].email : "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [imapLoaded, imapAccs]);
   useEffect(() => { setImapUid(null); setImapSel(new Set()); }, [imap.folder]);
@@ -322,7 +338,7 @@ export default function App() {
       return;
     }
     composeKey.current += 1;
-    setCompose({ key: composeKey.current, init, from: from ?? view });
+    setCompose({ key: composeKey.current, init, from: from ?? homeView });
   };
 
   // Kliknięcie w powiadomienie: pokazujemy skrzynkę (i wiadomość, jeśli wiadomo która).
@@ -330,7 +346,7 @@ export default function App() {
   openMailRef.current = (target: string) => {
     logEvent("Powiadomienie", "Kliknięto powiadomienie");
     if (compose) return; // nie przerywamy pisania wiadomości
-    if (target.startsWith("i:") && target.length > 2) changeView("imap:" + target.slice(2));
+    if (target.startsWith("i:") && target.length > 2 && !isAll) changeView("imap:" + target.slice(2));
   };
   useEffect(() => {
     let off: (() => void) | undefined;
@@ -374,6 +390,9 @@ export default function App() {
     if (!init) return;
     startCompose(quick ? { ...init, html: quickHtml(quick.text) + init.html, autoSend: quick.send && Boolean(quick.text) } : init, "imap:" + account);
   };
+  /** Numer wiadomości na bieżącej liście; null, gdy lista pokazuje już inne konto albo folder. */
+  const idOn = (account: string, folder: string, uid: number): number | null =>
+    isAll ? virt(account, folder, uid) : account === imapAccount && folder === imap.folder ? uid : null;
   // Funkcje dla listy i czytnika: stałe odwołania (dzięki nim lista nie rysuje się przy każdej zmianie gdzie indziej),
   // ale zawsze działające na aktualnym stanie.
   const h = useStable({
@@ -389,18 +408,25 @@ export default function App() {
     dropMails: (target: string, d: DragMail) => void dropMails(target, d),
     refresh: () => imap.refresh(),
     back: () => setImapUid(null),
-    openUid: (u: number) => { setImapSel(new Set()); setImapUid(u); },
+    openUid: (u: number) => { if (open) { setImapSel(new Set()); setImapUid(idOn(open.account, open.folder, u)); } },
     pendingDone: () => setImapPending(null),
-    composeFrom: (k: "reply" | "replyAll" | "forward", m: ImapMsg) => { if (imapAccount) composeFromImap(imapAccount, k, m); },
-    quickReply: (m: ImapMsg, text: string, all: boolean, send: boolean) => { if (imapAccount) composeFromImap(imapAccount, all ? "replyAll" : "reply", m, { text, send }); },
-    mailTo: (to: string, sub: string, b: string) => composeTo(view, to, sub, b),
+    composeFrom: (k: "reply" | "replyAll" | "forward", m: ImapMsg) => { if (open) composeFromImap(open.account, k, m); },
+    quickReply: (m: ImapMsg, text: string, all: boolean, send: boolean) => { if (open) composeFromImap(open.account, all ? "replyAll" : "reply", m, { text, send }); },
+    mailTo: (to: string, sub: string, b: string) => composeTo(homeView, to, sub, b),
     searchFrom: (a: string) => searchFor(`od:"${a}"`),
     sender: (a: string) => setSenderDlg({ email: a }),
     senderSpam: (n: number) => { setImapUid(null); imap.refresh(); showToast(n > 0 ? `Przeniesiono do Spamu: ${n}. Nadawca zablokowany.` : "Nadawca zablokowany."); },
     calendar: (subject: string, text: string) => calFromMail(subject, text),
-    editDraft: (m: ImapMsg) => { if (imapAccount) editImapDraft(imapAccount, m); },
-    moved: (i: { action: string; folder: string; uid: number; out: ImapActOut }) => { if (imapAccount) imapMoved(imapAccount, i.folder, [{ uid: i.uid, out: i.out }], MOVE_TEXT[i.action] ?? "Gotowe."); },
-    changed: (uid: number, p: Partial<ImapRow> | "removed") => { if (p === "removed") { imap.remove(uid); setImapUid(null); } else imap.patch(uid, p); },
+    editDraft: (m: ImapMsg) => { if (open) void editImapDraft(open.account, m); },
+    move: (action: string, m: ImapMsg, account: string, folder: string) => {
+      const id = idOn(account, folder, m.uid);
+      if (id !== null) void imapBulk(action, [id], { [id]: m.text });
+    },
+    changed: (uid: number, p: Partial<ImapRow> | "removed", account: string, folder: string) => {
+      const id = idOn(account, folder, uid);
+      if (id === null) return;
+      if (p === "removed") { imap.remove(id); setImapUid(null); } else imap.patch(id, p);
+    },
     restore: () => restoreBackup(),
     dropBackup: () => dropBackup(),
   });
@@ -442,7 +468,7 @@ export default function App() {
       case "escape": setImapSel(new Set()); break;
       case "help": e.preventDefault(); setHelpOpen((v) => !v); break;
       case "search": e.preventDefault(); (document.querySelector('input[type="search"]') as HTMLInputElement | null)?.focus(); break;
-      case "compose": e.preventDefault(); startCompose(buildNew(sigFor(view))); break;
+      case "compose": e.preventDefault(); startCompose(buildNew(sigFor(homeView))); break;
       case "trash": if (sel) bulk(imapRole === "trash" ? "inbox" : "trash"); break;
       case "spam": if (sel) bulk(imapRole === "spam" ? "inbox" : "spam"); break;
       case "archive": if (sel && imapRole === "inbox") bulk("archive"); break;
@@ -487,6 +513,7 @@ export default function App() {
 
   const signOutImap = async (a: string) => {
     try { await api.imapLogout(a); } catch (e) { showToast(errText(e)); return; }
+    forgetLists(a);
     setImapAccs((p) => p.filter((x) => x.email !== a));
     if (imapAccount === a) { const rest = imapAccs.find((x) => x.email !== a); changeView(rest ? "imap:" + rest.email : ""); }
     showToast(`Usunięto konto ${a} z aplikacji.`);
@@ -523,11 +550,17 @@ export default function App() {
     setQuery(""); setFilters(EMPTY_FILTERS); setFiltErr(null); setOptsOpen(false);
   }, [imapAccount, imap.folder]);
   // Kolejka „Do wysłania” działa osobno dla każdego konta.
+  // Wspólna skrzynka pokazuje razem kolejki wszystkich kont (numery w kolejce są jedne dla całej bazy).
+  const accsOf = (account: string) => (account === ALL ? imapRef.current.map((a) => a.email) : [account]);
   const outboxOps = (account: string) => ({
-    list: () => api.imapOutboxList(account),
-    flush: () => api.imapOutboxFlush(account),
-    retry: (id: number) => api.imapOutboxRetry(account, id),
-    del: (id: number) => api.imapOutboxDelete(account, id),
+    list: async () => (await Promise.all(accsOf(account).map((a) => api.imapOutboxList(a)))).flat(),
+    flush: async () => {
+      let sent = 0, failed = 0;
+      for (const a of accsOf(account)) { const r = await api.imapOutboxFlush(a); sent += r.sent; failed += r.failed; }
+      return { sent, failed };
+    },
+    retry: async (id: number) => { for (const a of accsOf(account)) await api.imapOutboxRetry(a, id); },
+    del: async (id: number) => { for (const a of accsOf(account)) await api.imapOutboxDelete(a, id); },
   });
   const flushQueue = async (manual: boolean, target?: string) => {
     const account = target ?? imapAccountRef.current;
@@ -552,10 +585,11 @@ export default function App() {
   const refreshLater = useCallback(async () => {
     const acc = imapAccountRef.current;
     if (!acc) { setScheduled([]); setSnoozed([]); return; }
-    try { setScheduled(await api.scheduleList(acc)); } catch { setScheduled([]); }
+    const accs = acc === ALL ? imapRef.current.map((a) => a.email) : [acc];
+    try { setScheduled((await Promise.all(accs.map((a) => api.scheduleList(a)))).flat()); } catch { setScheduled([]); }
     try {
-      const list = await api.imapSnoozeList(acc);
-      setSnoozed(list.map((s) => ({ id: `${s.folder}|${s.uid}`, subject: s.subject, wakeMs: s.wakeMs })));
+      const lists = await Promise.all(accs.map(async (a) => (await api.imapSnoozeList(a)).map((s) => ({ id: JSON.stringify([a, s.folder, s.uid]), subject: s.subject, wakeMs: s.wakeMs }))));
+      setSnoozed(lists.flat());
     } catch { setSnoozed([]); }
   }, []);
   const flushRef = useRef(flushQueue);
@@ -566,18 +600,16 @@ export default function App() {
     if (!imapAccount) return;
     outboxOps(imapAccount).list().then((items) => { if (imapAccountRef.current === imapAccount) setOutbox(items); }).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view]);
+  }, [view, isAll && accEmails]);
   // Filtr spamu i powiadomienia. Konto, któremu serwer sam zgłasza pocztę (IDLE), sprawdzamy na wszelki wypadek
   // co 5 minut, pozostałe co minutę.
-  const imapRef = useRef(imapAccs);
-  imapRef.current = imapAccs;
   const [imapUnread, setImapUnread] = useState<Record<string, number>>({});
   const pushed = useRef<Record<string, { idle: boolean; at: number }>>({});
   const imapPollOnce = useCallback(async (due = false) => {
     for (const a of imapRef.current) {
       const last = pushed.current[a.email];
       if (due && last?.idle && Date.now() - last.at < 5 * 60_000 - 5_000) continue;
-      if (bgRef.current.activeOnly && !windowHidden() && bgRef.current.view !== "imap:" + a.email) continue;
+      if (bgRef.current.activeOnly && !windowHidden() && bgRef.current.view !== "imap:" + ALL && bgRef.current.view !== "imap:" + a.email) continue;
       try { await flushQueue(false, a.email); } catch { /* ignorujemy */ }
       try {
         const r = await api.imapPoll(a.email, settingsRef.current.notify, settingsRef.current.content);
@@ -611,7 +643,7 @@ export default function App() {
       // Telefon: po schowaniu aplikacji jej połączenia się zamykają – poczty pilnuje proces w tle.
       if (IS_ANDROID && windowHidden()) { void api.imapIdleSet([]).catch(() => undefined); return; }
       const accs = imapRef.current.map((a) => a.email);
-      const want = bgRef.current.activeOnly && !windowHidden() ? accs.filter((a) => bgRef.current.view === "imap:" + a) : accs;
+      const want = bgRef.current.activeOnly && !windowHidden() ? accs.filter((a) => bgRef.current.view === "imap:" + ALL || bgRef.current.view === "imap:" + a) : accs;
       void api.imapIdleSet(want).catch(() => undefined);
     };
     const first = window.setTimeout(apply, startDelay(3000));
@@ -626,7 +658,10 @@ export default function App() {
     // Nowa poczta zgłoszona przez IDLE: sprawdzamy od razu (reguły, spam, powiadomienia) i odświeżamy otwartą listę.
     keep(listen<string>("imap-new", (e) => {
       logEvent(String(e.payload), "Serwer zgłosił nową wiadomość (IDLE).");
-      void updateGate.run(() => imapPollOnce()).then(() => { if (imapAccountRef.current === e.payload) imapViewRef.current.refresh(); });
+      void updateGate.run(() => imapPollOnce()).then(() => {
+        if (imapAccountRef.current === ALL) imapViewRef.current.refresh(String(e.payload));
+        else if (imapAccountRef.current === e.payload) imapViewRef.current.refresh();
+      });
     }));
     // Akcja wykonana z powiadomienia (przeczytana / archiwizuj): odświeżamy widok.
     keep(listen("mail-changed", () => {
@@ -658,7 +693,7 @@ export default function App() {
       window.removeEventListener("focus", onShow);
     };
   }, [imapPollOnce]);
-  useEffect(() => { void refreshLater(); }, [view, refreshLater]);
+  useEffect(() => { void refreshLater(); }, [view, refreshLater, isAll && accEmails]);
   // Co 30 s: zaplanowane wiadomości, którym minął czas, trafiają do kolejki i są wysyłane;
   // odłożone konwersacje wracają do skrzynki jako nieprzeczytane.
   useEffect(() => {
@@ -758,34 +793,31 @@ export default function App() {
     list.push({ label: "jutro o 8:00", ms: at(tomorrow, 8) }, { label: "w poniedziałek o 8:00", ms: at(monday, 8) });
     return list;
   };
-  const snoozeImap = async (uids: number[], wakeMs: number) => {
+  const snoozeImap = async (ids: number[], wakeMs: number) => {
     if (!imapAccount) return;
-    const acc = imapAccount;
-    const folderName = imap.folder;
-    let ok = 0;
-    for (const uid of uids.slice(0, 50)) {
-      const subject = imap.rows.find((r) => r.uid === uid)?.subject ?? "";
-      try {
-        await api.imapAct(acc, folderName, uid, "read");
-        await api.imapSnoozeAdd(acc, folderName, uid, subject, wakeMs);
-        imap.remove(uid);
-        ok += 1;
-      } catch (e) { showToast(errText(e)); }
-    }
-    if (ok === 0) return;
-    if (imapUid !== null && uids.includes(imapUid)) setImapUid(null);
+    const subjects = new Map(imap.rows.map((r) => [r.uid, r.subject]));
+    const groups = byPlace(imapAccount, imap.folder, ids);
+    if (imapUid !== null && ids.includes(imapUid)) setImapUid(null);
     setImapSel(new Set());
+    const held = imap.hold(ids);
+    let ok = 0;
+    for (const g of groups) {
+      try {
+        await api.imapActMany(g.account, g.folder, g.uids, "read");
+        for (const [i, uid] of g.uids.entries()) await api.imapSnoozeAdd(g.account, g.folder, uid, subjects.get(g.ids[i]) ?? "", wakeMs);
+        ok += g.uids.length;
+      } catch (e) { held.undo(g.ids); showToast(errText(e)); }
+    }
+    held.done();
+    if (ok === 0) return;
     showToast(`Odłożono (${ok}) do ${fmtFull(wakeMs)}.`);
     void refreshLater();
   };
   const wakeSnoozed = async (id: string) => {
-    if (!imapAccount) return;
-    const i = id.lastIndexOf("|");
-    const folderName = id.slice(0, i);
-    const uid = Number(id.slice(i + 1));
+    const [account, folderName, uid] = JSON.parse(id) as [string, string, number];
     try {
-      await api.imapAct(imapAccount, folderName, uid, "unread");
-      await api.imapSnoozeDone(imapAccount, folderName, uid);
+      await api.imapAct(account, folderName, uid, "unread");
+      await api.imapSnoozeDone(account, folderName, uid);
       void refreshLater();
       imap.refresh();
     } catch (e) { showToast(errText(e)); }
@@ -869,62 +901,90 @@ export default function App() {
   const MOVE_TEXT: Record<string, string> = {
     trash: "Przeniesiono do kosza.", spam: "Przeniesiono do Spamu.", archive: "Zarchiwizowano.", inbox: "Przeniesiono do Odebranych.",
   };
-  // Komunikat po przeniesieniu wiadomości; „Cofnij” jest dostępne, gdy serwer podał nowy numer wiadomości.
-  const imapMoved = (account: string, from: string, moved: { uid: number; out: ImapActOut }[], text: string) => {
-    const undoable = moved.filter((m) => m.out.folder && m.out.uid);
+  // Komunikat po przeniesieniu wiadomości; „Cofnij” jest dostępne, gdy serwer podał nowe numery wiadomości.
+  const imapMoved = (moved: { account: string; from: string; out: ImapActOut }[], text: string) => {
+    const undoable = moved.filter((m) => m.out.folder && m.out.uids.length > 0);
+    const view0 = imapAccount;
     showToast(text, undoable.length === 0 ? undefined : () => {
-      void (async () => {
-        for (const m of undoable) {
-          try { await api.imapMove(account, m.out.folder as string, m.out.uid as number, from); } catch { /* pomijamy */ }
-        }
-        setToast(null);
-        if (imapAccountRef.current === account) void imap.refresh();
-      })();
+      setToast(null);
+      void Promise.all(undoable.map((m) => api.imapMove(m.account, m.out.folder as string, m.out.uids.map((u) => u[1]), m.from)))
+        .catch((e) => showToast("Nie udało się cofnąć: " + errText(e)))
+        .then(() => { if (imapAccountRef.current === view0) imapViewRef.current.refresh(); });
     });
   };
-  const editImapDraft = (account: string, m: ImapMsg) => {
+  const editImapDraft = async (account: string, m: ImapMsg) => {
     if (compose) { showToast("Najpierw zapisz lub zamknij redagowaną wiadomość."); return; }
-    const html = m.html ? sanitizeHtml(m.html) : escapeHtml(m.text).replace(/\r?\n/g, "<br>");
+    const html = m.html ? (await import("./sanitize")).sanitizeHtml(m.html) : escapeHtml(m.text).replace(/\r?\n/g, "<br>");
     startCompose({
       mode: "draft", to: m.to, cc: m.cc, bcc: "", subject: m.subject, html, inReplyTo: null,
       references: m.references || null, draftId: String(m.uid),
       note: m.attachments.length > 0 ? "Załączniki z tej wersji roboczej trzeba dodać ponownie." : undefined,
     }, "imap:" + account);
   };
-  const imapBulk = async (action: string, only?: number[]) => {
+  /** Akcja na wiadomościach. Lista zmienia się od razu, a po błędzie serwera wraca do poprzedniego stanu. */
+  const imapBulk = async (action: string, only?: number[], texts: Record<number, string> = {}) => {
     if (!imapAccount) return;
-    const account = imapAccount;
-    const folderName = imap.folder;
-    const uids = (only ?? [...imapSel]).slice(0, 50);
-    if (uids.length === 0) return;
-    const done: { uid: number; out: ImapActOut }[] = [];
-    let failed = 0;
-    let lastError = "";
-    for (const uid of uids) {
-      try { done.push({ uid, out: await api.imapAct(account, folderName, uid, action) }); }
-      catch (e) { failed += 1; lastError = errText(e); }
-    }
+    const ids = only ?? [...imapSel];
+    if (ids.length === 0) return;
+    if (ids.length > 1000) { showToast("Zaznaczono za dużo wiadomości (najwięcej 1000 naraz)."); return; }
+    const set = new Set(ids);
+    const rows = imap.rows.filter((r) => set.has(r.uid));
+    const groups = byPlace(imapAccount, imap.folder, ids);
     const isMove = ["trash", "spam", "archive", "inbox"].includes(action);
-    if (action === "spam" || (action === "inbox" && imapRole === "spam")) {
-      const rows = imap.rows.filter((r) => done.some((d) => d.uid === r.uid));
-      trainImap(account, folderName, rows.map((r) => ({ uid: r.uid, subject: r.subject, from: r.from })), action === "spam");
-    }
-    if (isMove) {
-      for (const d of done) imap.remove(d.uid);
-      if (imapUid !== null && done.some((d) => d.uid === imapUid)) setImapUid(null);
-    } else {
-      for (const d of done) {
-        if (action === "star" || action === "unstar") imap.patch(d.uid, { starred: action === "star" });
-        else imap.patch(d.uid, { unread: action === "unread" });
-      }
-    }
+    const train = action === "spam" || (action === "inbox" && imapRole === "spam");
+    const held = isMove ? imap.hold(ids) : null;
+    const flag: Partial<ImapRow> = action === "star" || action === "unstar" ? { starred: action === "star" } : { unread: action === "unread" };
+    if (!isMove) imap.patch(ids, flag);
     setImapSel(new Set());
-    const text = `Gotowe (${done.length}).` + (failed ? ` Błędy: ${failed} – ${lastError}` : "");
-    if (isMove && done.length > 0) imapMoved(account, folderName, done, text);
-    else showToast(text);
+    if (isMove && imapUid !== null && set.has(imapUid)) setImapUid(null);
+    const moved: { account: string; from: string; out: ImapActOut }[] = [];
+    const errors: string[] = [];
+    let done = 0;
+    await Promise.all(groups.map(async (g) => {
+      try {
+        const out = await api.imapActMany(g.account, g.folder, g.uids, action);
+        done += g.uids.length;
+        moved.push({ account: g.account, from: g.folder, out });
+        if (train) {
+          const mine = rows.filter((r) => g.ids.includes(r.uid));
+          trainImap(g.account, g.folder, mine.map((r) => ({ uid: real(g.account, g.folder, r.uid).uid, subject: r.subject, from: r.from, text: texts[r.uid] })), action === "spam");
+        }
+      } catch (e) {
+        errors.push(errText(e));
+        if (held) held.undo(g.ids);
+        else for (const r of rows) if (g.ids.includes(r.uid)) imap.patch(r.uid, "starred" in flag ? { starred: r.starred } : { unread: r.unread });
+      }
+    }));
+    held?.done();
+    const base = isMove ? MOVE_TEXT[action].slice(0, -1) : "Gotowe";
+    const text = (done > 0 ? base + (ids.length > 1 ? ` (${done})` : "") + "." : "") + (errors.length > 0 ? ` Nie udało się: ${errors.join(" · ")}` : "");
+    if (isMove && moved.length > 0) imapMoved(moved, text.trim());
+    // Zmianę flagi widać na liście – komunikat jest potrzebny tylko przy wielu wiadomościach albo po błędzie.
+    else if (errors.length > 0 || ids.length > 1) showToast(text.trim());
+    // Po błędzie część paczki mogła już zostać przeniesiona: aktualny stan zna serwer.
+    if (errors.length > 0) imapViewRef.current.refresh();
   };
 
-  const thread = useMemo(() => (getThreadView() ? threadOf(imap.rows, imapUid) : undefined), [imap.rows, imapUid]);
+  // Czytnik zna tylko prawdziwe numery wiadomości.
+  const thread = useMemo(() => {
+    if (!getThreadView() || !imapAccount) return undefined;
+    return threadOf(imap.rows, imapUid).map((r) => (r.acc ? { ...r, uid: real(imapAccount, imap.folder, r.uid).uid } : r));
+  }, [imap.rows, imapUid, imapAccount, imap.folder]);
+  const readerPending = useMemo(() => (imapPending && open && imapPending.uid === imapUid ? { ...imapPending, uid: open.uid } : null), [imapPending, open, imapUid]);
+  // Gdy czytasz wiadomość, następna z listy pobiera się w tle (bez załączników i bez oznaczania jako przeczytana).
+  useEffect(() => {
+    if (imapUid === null || !imapAccount || !prefetchOn()) return;
+    const t = window.setTimeout(() => {
+      const list = imapViewRef.current.rows;
+      const groups = getThreadView() ? groupRows(list) : list.map((r) => ({ rows: [r] }));
+      const i = groups.findIndex((g) => g.rows.some((r) => r.uid === imapUid));
+      const next = i < 0 ? undefined : groups[i + 1]?.rows[0];
+      if (!next || document.visibilityState === "hidden") return;
+      const r = real(imapAccount, imap.folder, next.uid);
+      void api.imapPrefetch(r.account, r.folder, r.uid).catch(() => undefined);
+    }, 1200);
+    return () => window.clearTimeout(t);
+  }, [imapUid, imapAccount, imap.folder]);
   const restoreNote = useMemo(() => (
     <div className="banner" role="status">
       <span>Znaleziono niezapisaną wiadomość z poprzedniej sesji.</span>
@@ -965,17 +1025,14 @@ export default function App() {
   });
   const dropMails = async (target: string, d: DragMail) => {
     const { account, folder: from } = d;
-    const done: { uid: number; out: ImapActOut }[] = [];
-    let failed = 0;
-    for (const uid of d.uids.slice(0, 50)) {
-      try { done.push({ uid, out: await api.imapMove(account, from, uid, target) }); } catch { failed += 1; }
-    }
-    for (const x of done) imap.remove(x.uid);
-    if (imapUid !== null && done.some((x) => x.uid === imapUid)) setImapUid(null);
     setImapSel(new Set());
-    const name = folderDisplay(imap.folders)[target]?.label ?? target;
-    const text = `Przeniesiono do „${name}” (${done.length}).` + (failed ? ` Błędy: ${failed}.` : "");
-    if (done.length > 0) imapMoved(account, from, done, text); else showToast(text);
+    if (imapUid !== null && d.uids.includes(imapUid)) setImapUid(null);
+    const held = imap.hold(d.uids);
+    try {
+      const out = await api.imapMove(account, from, d.uids, target);
+      held.done();
+      imapMoved([{ account, from, out }], `Przeniesiono do „${folderDisplay(imap.folders)[target]?.label ?? target}” (${d.uids.length}).`);
+    } catch (e) { held.undo(d.uids); showToast(errText(e)); imap.refresh(); }
   };
   const imapDrop = (target: string) => dropTarget(
     (d) => d.account === imapAccountRef.current && d.folder !== target,
@@ -998,6 +1055,7 @@ export default function App() {
       { id: "a:keys", group: "Akcje", icon: "key", label: "Skróty klawiszowe", hint: "?", run: () => setHelpOpen(true) },
       { id: "a:print", group: "Akcje", icon: "print", label: "Drukuj otwartą wiadomość", hint: "Ctrl+P", run: () => void printReader() },
     );
+    if (imapAccs.length > 1 && !isAll) out.push({ id: "v:*", group: "Konta", icon: "user", label: "Przełącz na: wszystkie konta", run: () => changeView("imap:" + ALL) });
     for (const a of imapAccs) if (a.email !== imapAccount) out.push({ id: "v:" + a.email, group: "Konta", icon: "user", label: "Przełącz na: " + a.email, run: () => changeView("imap:" + a.email) });
     return out;
   };
@@ -1029,7 +1087,7 @@ export default function App() {
   };
   // Wąski układ: czytnik zastępuje listę, gdy otwarta jest wiadomość albo pisanie.
   const paneReader = !!compose || imapUid !== null;
-  const newMessage = () => startCompose(buildNew(sigFor(view)));
+  const newMessage = () => startCompose(buildNew(sigFor(homeView)));
   const canCompose = Boolean(imapAccount);
   const waiting = imapAccount ? outbox.length + scheduled.length + snoozed.length : 0;
   const statusBar = !phone || (waiting > 0 && !paneReader);
@@ -1110,7 +1168,7 @@ export default function App() {
           open={optsOpen} onOpen={setOptsOpen} onSubmit={doSearch}
           active={Boolean(imap.term)}
           onClear={endSearch}
-          placeholder={phone ? "Szukaj…" : "Szukaj w tym folderze…"} />
+          placeholder={phone ? "Szukaj…" : isAll ? "Szukaj na wszystkich kontach…" : "Szukaj w tym folderze…"} />
       ) : undefined}>{phone && switcher}</Titlebar>}
       <div className={"panes layout-" + layout + (phone ? " phone" : "") + (sideCompact ? " side-compact" : "") + (drawer ? " drawer-open" : "") + (layout === "narrow" ? (paneReader ? " show-reader" : " show-list") : "")}
         style={{ gridTemplateColumns: phone ? "minmax(0, 1fr)" : layout === "narrow" ? "60px minmax(0, 1fr)"
@@ -1159,19 +1217,25 @@ export default function App() {
 
         {imapAccount ? (
           <>
-            <ImapListPane imap={imap} role={imapRole} openUid={imapUid} selected={imapSel} disp={displayTick}
+            <ImapListPane imap={imap} accs={accEmails} role={imapRole} openUid={imapUid} selected={imapSel} disp={displayTick}
               onRowClick={h.rowClick} onSelectAll={h.selectAll} onClear={h.clearSel} onBulk={h.bulk} rowMenu={h.rowMenu}
               menuButton={phone ? null : menuBtn} rowActs={h.rowActs} rowSwipe={h.rowSwipe} rowDrag={h.rowDrag}
               onPullRefresh={h.refresh} saveSearch={saveSearchBtn} notice={restore && layout === "narrow" ? restoreNote : null} />
             <div className="handle" onPointerDown={mid.onPointerDown} role="separator" aria-orientation="vertical" />
-            {compose ? <main className="reader" aria-label="Nowa wiadomość">{composeNode}</main> : (
-              <ImapReader account={imapAccount} folder={imap.folder} role={imapRole} uid={imapUid} disp={displayTick}
-                keys={imapSel.size === 0} pending={imapPending} onPendingDone={h.pendingDone}
+            {compose ? <main className="reader" aria-label="Nowa wiadomość">{composeNode}</main> : !open ? (
+              <main className="reader" aria-label="Wiadomość">
+                {restore && layout !== "narrow" ? restoreNote : null}
+                <EmptyState icon="open" title="Wybierz wiadomość" text="Kliknij wiadomość na liście, aby ją tu przeczytać." />
+              </main>
+            ) : (
+              <ImapReader account={open?.account ?? imapAccount} folder={open?.folder ?? imap.folder} role={imapRole} uid={open?.uid ?? null} disp={displayTick}
+                dateMs={imap.rows.find((r) => r.uid === imapUid)?.dateMs ?? null}
+                keys={imapSel.size === 0} pending={readerPending} onPendingDone={h.pendingDone}
                 notice={restore && layout !== "narrow" ? restoreNote : null}
                 onBack={layout === "narrow" ? h.back : undefined} thread={thread} onOpenUid={h.openUid}
                 onCompose={h.composeFrom} onQuickReply={h.quickReply} onMail={h.mailTo} onSearchFrom={h.searchFrom}
                 onSender={h.sender} onSenderSpam={h.senderSpam} onCalendar={h.calendar} onEditDraft={h.editDraft}
-                onMoved={h.moved} onChanged={h.changed} />
+                onMove={h.move} onChanged={h.changed} />
             )}
           </>
         ) : (
@@ -1234,7 +1298,7 @@ export default function App() {
           onClose={() => { setGone(null); void api.gmailNoticeDone().catch(() => undefined); }} />
       )}
       {importOpen && imapAccount && (
-        <ImportDialog accounts={imapAccs.map((a) => a.email)} initial={imapAccount} onClose={() => setImportOpen(false)} onChanged={() => imap.reloadFolders()} />
+        <ImportDialog accounts={accEmails} initial={homeAcc ?? accEmails[0]} onClose={() => setImportOpen(false)} onChanged={() => imap.reloadFolders()} />
       )}
       {spamOpen && (
         <SpamDialog onClose={() => setSpamOpen(false)} onToast={(t) => showToast(t)}
@@ -1243,7 +1307,7 @@ export default function App() {
       {paletteOpen && (
         <CommandPalette commands={paletteCommands()} onClose={() => setPaletteOpen(false)}
           onSearch={(q) => searchFor(q)}
-          onWrite={(a) => composeTo(view, a, "", "")} />
+          onWrite={(a) => composeTo(homeView, a, "", "")} />
       )}
       {helpOpen && (
         <div className="modal-back" role="dialog" aria-modal="true" aria-label="Skróty klawiszowe">
@@ -1267,7 +1331,7 @@ export default function App() {
       {wxOpen && wx.pref && <WeatherDialog pref={wx.pref} data={wx.data} err={wx.err} loading={wx.loading} onRefresh={() => void wx.refresh()} onClose={() => setWxOpen(false)} />}
       {outboxOpen && imapAccount && (
         <OutboxDialog items={outbox} scheduled={scheduled} snoozed={snoozed}
-          onCancelScheduled={async (id) => { try { await api.scheduleDelete(imapAccount, id); } catch (e) { showToast(errText(e)); } void refreshLater(); }}
+          onCancelScheduled={async (id) => { try { for (const a of accsOf(imapAccount)) await api.scheduleDelete(a, id); } catch (e) { showToast(errText(e)); } void refreshLater(); }}
           onWake={(id) => void wakeSnoozed(id)} onClose={() => setOutboxOpen(false)} onSendNow={() => void flushQueue(true)}
           onRetry={async (id) => { try { await outboxOps(imapAccount).retry(id); } catch (e) { showToast(errText(e)); } await flushQueue(true); }}
           onDelete={async (id) => { try { await outboxOps(imapAccount).del(id); } catch (e) { showToast(errText(e)); } await flushQueue(false); }} />

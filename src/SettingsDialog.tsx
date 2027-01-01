@@ -17,6 +17,7 @@ import { AutoReplySettings } from "./AutoReplySettings";
 import { getProvider, PROVIDERS, setProvider, type Provider } from "./translateProviders";
 import type { BgMode, ImapAccount } from "./types";
 import { IS_ANDROID } from "./platform";
+import { prefetchOn, setPrefetch } from "./readAhead";
 import { AndroidBackground, AndroidNotify } from "./AndroidNotify";
 
 export type SettingsTarget = "signature" | "senders" | "offline" | "spam" | "import" | "addAccount";
@@ -298,6 +299,7 @@ export function SettingsDialog(p: Props) {
   const [scale, setScaleState] = useState(getScale);
   const [undo, setUndoState] = useState(getUndo);
   const [labels, setLabelsState] = useState(getLabels);
+  const [ahead, setAhead] = useState(prefetchOn);
   const [density, setDensityState] = useState<Density>(getDensity);
   const [mailDark, setMailDarkState] = useState(getMailDark);
   const [business, setBusinessState] = useState(getBusiness);
@@ -501,6 +503,9 @@ export function SettingsDialog(p: Props) {
                 <button className="set-tile" onClick={() => p.onOpen("offline")}>Tryb offline…</button>
                 <button className="set-tile" onClick={() => p.onOpen("import")}>Import poczty z pliku…</button>
               </div>
+              <Check checked={ahead} onChange={(on) => { setAhead(on); setPrefetch(on); }}>
+                Pobieraj następną wiadomość z wyprzedzeniem <span className="hint">({IS_ANDROID ? "tylko w sieci bez limitu danych, zwykle Wi‑Fi; " : ""}bez dużych załączników)</span>
+              </Check>
             </Card>
             <Card><Rules /></Card>
             <Card><Templates /></Card>

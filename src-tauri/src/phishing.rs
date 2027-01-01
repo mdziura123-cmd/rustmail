@@ -35,7 +35,7 @@ impl Assessment {
     }
 }
 
-#[derive(Default, Debug, Clone, PartialEq, Eq)]
+#[derive(Default, Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AuthResults {
     pub spf: Option<String>,
     pub dkim: Option<String>,

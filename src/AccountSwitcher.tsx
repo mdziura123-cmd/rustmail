@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import type { ImapAccount } from "./types";
+import { accHue as hue, ALL } from "./unified";
 
 interface Props {
   accounts: ImapAccount[];
-  /** Adres aktualnie otwartego konta. */
+  /** Adres aktualnie otwartego konta (ALL = wszystkie razem). */
   active: string;
   onPick: (email: string) => void;
 }
 
-const hue = (s: string) => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
-const initial = (s: string) => (s.trim()[0] ?? "?").toUpperCase();
+const initial = (s: string) => (s === ALL ? "∗" : (s.trim()[0] ?? "?").toUpperCase());
+const nameOf = (s: string) => (s === ALL ? "Wszystkie konta" : s);
 
 /** Okrągły przełącznik kont na pasku okna (jak awatar w Outlooku). Wybór konta przełącza je od razu.
  *  Dodawanie i wylogowanie kont jest w Ustawieniach (zakładka „Konta”). */
@@ -32,7 +33,7 @@ export function AccountSwitcher(p: Props) {
     <button key={email} role="menuitemradio" aria-checked={active}
       className={active ? "acc-item active" : "acc-item"} onClick={() => pick(on)}>
       <span className="av sm" style={{ ["--hue" as string]: hue(email) }} aria-hidden="true">{initial(email)}</span>
-      <span className="acc-name">{email}</span>
+      <span className="acc-name">{nameOf(email)}</span>
       {active && <span className="acc-check" aria-hidden="true">✓</span>}
     </button>
   );
@@ -40,7 +41,7 @@ export function AccountSwitcher(p: Props) {
   return (
     <div className="acc-avatar" ref={box}>
       <button className={"av-btn" + (open ? " open" : "")} aria-haspopup="menu" aria-expanded={open}
-        title={`Aktywne konto: ${p.active}${total > 1 ? " – kliknij, aby przełączyć" : ""}`} aria-label={`Aktywne konto: ${p.active}. Przełącz konto`}
+        title={`Aktywne konto: ${nameOf(p.active)}${total > 1 ? " – kliknij, aby przełączyć" : ""}`} aria-label={`Aktywne konto: ${nameOf(p.active)}. Przełącz konto`}
         onClick={() => setOpen((v) => !v)}>
         <span key={p.active} className="av" style={{ ["--hue" as string]: hue(p.active) }}>{initial(p.active)}</span>
         <span className="av-dot" aria-hidden="true" />
@@ -48,6 +49,7 @@ export function AccountSwitcher(p: Props) {
       {open && (
         <div className="acc-pop" role="menu">
           <div className="acc-title">Przełącz konto</div>
+          {total > 1 && item(p.active === ALL, ALL, () => p.onPick(ALL))}
           {p.accounts.map((a) => item(p.active === a.email, a.email, () => p.onPick(a.email)))}
         </div>
       )}

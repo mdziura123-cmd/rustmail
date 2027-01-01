@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -233,6 +234,15 @@ class RustMailPlugin(private val activity: Activity) : Plugin(activity) {
         } catch (e: Exception) {
             invoke.reject("Brak aplikacji, która otworzy ten adres.")
         }
+    }
+
+    /** Pobieranie z wyprzedzeniem działa tylko w sieci bez limitu danych (zwykle Wi-Fi) i bez oszczędzania danych. */
+    @Command
+    fun unmetered(invoke: Invoke) {
+        val cm = activity.getSystemService(ConnectivityManager::class.java)
+        val r = JSObject()
+        r.put("value", cm != null && cm.activeNetwork != null && !cm.isActiveNetworkMetered)
+        invoke.resolve(r)
     }
 
     @Command

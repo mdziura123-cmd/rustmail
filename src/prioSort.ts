@@ -1,3 +1,5 @@
+import { real } from "./unified";
+
 /** Flagi ważności: 0 = brak, 1 = bardzo ważne, 2 = ważne, 3 = mniej ważne. */
 export type PrioLevel = 0 | 1 | 2 | 3;
 
@@ -7,7 +9,11 @@ export const PRIOS: { level: 1 | 2 | 3; label: string; color: string }[] = [
   { level: 3, label: "Mniej ważne", color: "#2e90fa" },
 ];
 
-export const imapPrioKey = (account: string, folder: string, uid: number) => `i:${account}:${folder}:${uid}`;
+/** Klucz flagi wiadomości; dla wspólnej listy – według prawdziwego konta i folderu. */
+export const imapPrioKey = (account: string, folder: string, id: number) => {
+  const r = real(account, folder, id);
+  return `i:${r.account}:${r.folder}:${r.uid}`;
+};
 
 /**
  * Kolejność wyników wyszukiwania: najpierw wiadomości z flagą (bardzo ważne, ważne, mniej ważne),

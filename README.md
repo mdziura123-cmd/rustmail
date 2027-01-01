@@ -44,6 +44,18 @@ bo podpis sprawdza się na dokładnych bajtach). Nową pocztę zgłasza sam serw
 **Tryb offline** (Ustawienia → Poczta, domyślnie wyłączony) trzyma w zaszyfrowanej bazie 300 ostatnio otwieranych wiadomości (bez
 załączników) i ostatnio pokazane listy folderów.
 
+## Szybkość i wspólna skrzynka (od 1.17.0)
+
+- **Wszystkie konta razem:** przełącznik kont → „Wszystkie konta”. Jedna lista Odebranych od najnowszych, z oznaczeniem konta;
+  wyszukiwanie, zaznaczanie i nieprzeczytane obejmują wszystkie konta, a odpowiedź wychodzi z konta, na które przyszła wiadomość.
+- **Otwarte wcześniej wiadomości** widać od razu (kopia w pamięci programu, a przy włączonym trybie offline także w zaszyfrowanej bazie).
+  Serwer potwierdza kopię w tle po Message-ID. Ocena phishingu jest liczona na nowo według aktualnych list nadawców.
+  Gdy serwer przenumeruje folder (UIDVALIDITY), kopie tego folderu są usuwane.
+- **Przenoszenie i usuwanie** zmienia listę od razu; po błędzie serwera wiadomości wracają z komunikatem. Wiele wiadomości to jedna paczka
+  poleceń (najwięcej 1000 naraz).
+- **Pobieranie z wyprzedzeniem:** następna wiadomość z listy, bez dużych załączników i bez oznaczania jako przeczytana. Na telefonie tylko
+  w sieci bez limitu danych. Wyłącznik: Ustawienia → Poczta.
+
 ## Motywy kolorystyczne
 
 Od 1.11.2 są też motywy biurowe: granat i biel, granat ciemny, grafit jasny i ciemny, butelkowa zieleń, bordo (Ustawienia → Ogólne → Motyw).
@@ -79,7 +91,7 @@ Stopka → „Import poczty”. Wczytuje pliki `.mbox` i `.eml` wyeksportowane z
 - **Kalendarz lokalny** (ikona w dolnej belce): wydarzenia, powtarzanie (dzień/tydzień/miesiąc/rok), przypomnienia, „Dodaj do kalendarza” z wiadomości. Dane w zaszyfrowanej bazie, bez połączenia z pocztą.
 - **Kopia zapasowa i synchronizacja:** plik JSON (kontakty, flagi, reguły, wydarzenia, ustawienia wyglądu, szablony) oraz synchronizacja przez wskazany folder (plik `rustmail-sync.json`, **niezaszyfrowany**, tylko dopisywanie – usunięcia nie są przenoszone).
 - **Kopia bazy przy nowej wersji** (`dbsafe`) oraz dziennik zdarzeń w Ustawieniach.
-- Czego nie ma: wspólnej skrzynki wielu kont, czytania PDF w wyszukiwaniu.
+- Czego nie ma: czytania PDF w wyszukiwaniu.
 
 ## Bezpieczeństwo poczty (seria 1.10)
 

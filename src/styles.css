@@ -1088,3 +1088,12 @@ html:not(.is-android) .settings-modal .set-search { height: 38px; border-radius:
 .list .udot { width: 10px; height: 10px; }
 .list li.picked .row.unread::after { opacity: 0; }
 :root[data-theme="energy"] .list .row.unread::after { opacity: 0; }
+
+/* Oznaczenie konta na wspólnej liście wszystkich kont. */
+.acc-tag { display: inline-block; max-width: 11em; margin-right: 7px; padding: 0 7px; border-radius: 8px; background: hsl(var(--hue) 55% 50% / .2); color: var(--ink);
+  font-size: var(--fs-xs); font-weight: 500; line-height: 1.5; vertical-align: middle; position: relative; top: -1px; overflow: hidden; text-overflow: ellipsis; }
+/* Konto, z którego wyjdzie odpowiedź. */
+.f-from { display: flex; align-items: center; min-height: 34px; padding: 0 14px 0 20px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: var(--fs-sm); }
+.f-from > span { flex: none; width: 44px; }
+.f-from > b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--ink); }
+.is-android .f-from { padding: 0 8px 0 16px; } .is-android .f-from > span { width: 46px; }

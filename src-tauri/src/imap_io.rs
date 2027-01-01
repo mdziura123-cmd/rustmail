@@ -181,6 +181,8 @@ struct Conn {
     dead: bool,
     /// Ostatnie użycie według zegara systemowego (w odróżnieniu od stopera liczy też czas uśpienia komputera).
     used: std::time::SystemTime,
+    /// UIDVALIDITY ostatnio wybranego folderu (0 = serwer nie podał).
+    validity: u32,
 }
 
 /// Otwarte połączenia czekające na następne polecenie z okna. Nieużywane przez `POOL_KEEP` są zamykane.
@@ -239,6 +241,7 @@ impl Conn {
             key: String::new(),
             dead: false,
             used: std::time::SystemTime::now(),
+            validity: 0,
         }
     }
 
@@ -455,6 +458,7 @@ impl Conn {
         let r = self.ok(&format!("SELECT {}", p::quote(folder)?)).await?;
         // EXISTS w odpowiedzi na SELECT to stan skrzynki, a nie nowa wiadomość.
         self.news = false;
+        self.validity = r.untagged.iter().find_map(|u| p::uid_validity(&u.head)).unwrap_or(0);
         Ok(r.untagged.iter().filter_map(|u| p::parse_exists(&u.head)).last().unwrap_or(0))
     }
 }
@@ -759,6 +763,8 @@ pub fn imap_logout(store: State<'_, Store>, account: String) -> Result<(), Strin
     let _ = store.prio_purge(&format!("i:{account}:"));
     let _ = store.start_delete(&format!("i:{account}"));
     let _ = store.mail_purge(&account);
+    ram().lock().map(|mut r| r.retain(|m| m.account != account)).ok();
+    validities().lock().map(|mut v| v.retain(|(a, _), _| *a != account)).ok();
     Ok(())
 }
 
@@ -982,6 +988,9 @@ pub struct Page {
     /// Lista z pamięci tego urządzenia, bo nie ma połączenia (tryb offline).
     #[serde(default)]
     pub offline: bool,
+    /// UIDVALIDITY folderu w chwili pobrania.
+    #[serde(default)]
+    pub validity: u32,
 }
 
 fn clip(s: String, max: usize) -> String {
@@ -1005,7 +1014,7 @@ pub async fn imap_list(store: State<'_, Store>, account: String, folder: String,
     let mut page = match res {
         Ok(p) => {
             if offset == 0 {
-                off_save(&store, &account, &folder, &p);
+                save_page(&store, &account, &folder, &p);
             }
             p
         }
@@ -1014,6 +1023,36 @@ pub async fn imap_list(store: State<'_, Store>, account: String, folder: String,
     };
     hide_snoozed(&store, &account, &folder, &mut page);
     Ok(page)
+}
+
+/// Zapamiętuje pierwszą stronę folderu. Gdy serwer przenumerował wiadomości, stare kopie treści przestają
+/// pasować do numerów, więc są usuwane.
+fn save_page(store: &Store, account: &str, folder: &str, p: &Page) {
+    let known = validities().lock().ok().and_then(|mut v| v.insert((account.to_string(), folder.to_string()), p.validity));
+    let before = known.or_else(|| store.enabled().then(|| store.off_get(account, folder)).flatten().and_then(|j| serde_json::from_str::<Page>(&j).ok()).map(|o| o.validity));
+    if before.is_some_and(|b| b != 0 && p.validity != 0 && b != p.validity) {
+        ram().lock().map(|mut r| r.retain(|m| m.account != account || m.folder != folder)).ok();
+        let _ = store.mail_purge_folder(account, folder);
+    }
+    off_save(store, account, folder, p);
+}
+
+type Validities = std::collections::HashMap<(String, String), u32>;
+fn validities() -> &'static std::sync::Mutex<Validities> {
+    static V: std::sync::OnceLock<std::sync::Mutex<Validities>> = std::sync::OnceLock::new();
+    V.get_or_init(Default::default)
+}
+
+/// Ostatnio widziana lista folderu, bez pytania serwera – do pokazania, zanim przyjdzie aktualna.
+/// Działa tylko przy włączonym zapisywaniu wiadomości na urządzeniu.
+#[tauri::command]
+pub fn imap_list_cached(store: State<'_, Store>, account: String, folder: String) -> Option<Page> {
+    if !store.enabled() {
+        return None;
+    }
+    let mut page = Page { next: None, ..serde_json::from_str::<Page>(&store.off_get(&account, &folder)?).ok()? };
+    hide_snoozed(&store, &account, &folder, &mut page);
+    Some(page)
 }
 
 fn off_page(store: &Store, account: &str, folder: &str, err: &str) -> Option<Page> {
@@ -1059,7 +1098,7 @@ pub async fn imap_start(store: State<'_, Store>, account: String) -> Result<Star
     let mut s = match res {
         Ok(s) => {
             off_save(&store, &account, OFF_FOLDERS, &s.folders);
-            off_save(&store, &account, &s.folder, &s.page);
+            save_page(&store, &account, &s.folder, &s.page);
             s
         }
         Err(e) => {
@@ -1110,13 +1149,13 @@ async fn fetch_rows(conn: &mut Conn, prefix: &str) -> Result<Vec<Row>, String> {
 async fn list_inner(conn: &mut Conn, folder: &str, offset: u32) -> Result<Page, String> {
     let total = conn.select(folder).await?;
     if total == 0 || offset >= total {
-        return Ok(Page { total, ..Default::default() });
+        return Ok(Page { total, validity: conn.validity, ..Default::default() });
     }
     let hi = total - offset;
     let lo = hi.saturating_sub(PAGE - 1).max(1);
     let rows = fetch_rows(conn, &format!("FETCH {lo}:{hi}")).await?;
     let next = if lo > 1 { Some(offset + PAGE) } else { None };
-    Ok(Page { rows, next, total, offline: false })
+    Ok(Page { rows, next, total, offline: false, validity: conn.validity })
 }
 
 /// Nagłówki Od/Do/DW ostatnich wiadomości z folderu (do książki adresów). Flag nie zmienia (PEEK).
@@ -1169,7 +1208,7 @@ pub async fn imap_search(store: State<'_, Store>, account: String, folder: Strin
         // Bez połączenia: szukanie w wiadomościach zapisanych na tym urządzeniu.
         Err(e) if p::is_connect_error(&e) && store.enabled() => {
             let rows: Vec<Row> = store.mail_search(&account, &folder, &query)?.iter().filter_map(|j| serde_json::from_str(j).ok()).collect();
-            Ok(Page { total: rows.len() as u32, rows, next: None, offline: true })
+            Ok(Page { total: rows.len() as u32, rows, next: None, offline: true, validity: 0 })
         }
         other => other,
     }
@@ -1248,7 +1287,7 @@ pub struct Att {
     pub size: usize,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Msg {
     pub uid: u32,
@@ -1272,9 +1311,10 @@ pub struct Msg {
     /// Kto weryfikował: wp | google | pusty.
     #[serde(default)]
     pub verifier: String,
-    /// Pełny wynik weryfikacji – tylko do oceny ryzyka.
-    #[serde(skip)]
-    pub checks: crate::phishing::AuthResults,
+    /// Pełny wynik weryfikacji – tylko do oceny ryzyka. Brak w kopiach zapisanych przez wersje przed 1.17:
+    /// takich kopii nie da się ocenić na nowo, więc są używane tylko bez połączenia.
+    #[serde(default)]
+    pub checks: Option<crate::phishing::AuthResults>,
     /// Lokalna ocena ryzyka phishingu.
     pub risk: crate::mailtext::Risk,
     /// Kopia z tego urządzenia, bo nie ma połączenia (tryb offline).
@@ -1306,7 +1346,7 @@ fn assess_imap(m: &Msg, rules: &crate::blocklist::Rules) -> crate::mailtext::Ris
     let auth = match (m.verifier.as_str(), m.auth.as_str()) {
         ("wp", "verified") => crate::phishing::AuthResults { spf: None, dkim: Some("pass".into()), dmarc: Some("pass".into()) },
         ("wp", "failed") => crate::phishing::AuthResults { spf: None, dkim: Some("fail".into()), dmarc: None },
-        _ => m.checks.clone(),
+        _ => m.checks.clone().unwrap_or_default(),
     };
     let text: String = m.text.chars().take(100_000).collect();
     let html: String = m.html.chars().take(400_000).collect();
@@ -1438,7 +1478,7 @@ async fn apply_rules_all(
                     if let Some(level) = crate::rules::flag_level(a) {
                         ok &= store.prio_set(&format!("i:{}:{inbox}:{}", creds.email, r.uid), level).is_ok();
                     } else {
-                        ok &= act_inner(&mut conn, &inbox, r.uid, a).await.is_ok();
+                        ok &= act_inner(&mut conn, &inbox, &[r.uid], a).await.is_ok();
                     }
                 }
                 if ok { rep.done += 1 } else { rep.failed += 1 }
@@ -1760,6 +1800,73 @@ pub async fn imap_source(account: String, folder: String, uid: u32) -> Result<cr
     Ok(crate::mailinfo::source_of(&raw_message(&account, &folder, uid).await?))
 }
 
+// ---------- Kopie otwieranych wiadomości ----------
+
+/// Wiadomość trzymana w pamięci programu (nie na dysku) – żeby wracanie do niej nie wymagało ponownego pobierania.
+struct RamMail {
+    account: String,
+    folder: String,
+    uid: u32,
+    json: String,
+}
+const RAM_MAX: usize = 4 * 1024 * 1024;
+const RAM_ONE: usize = 1024 * 1024;
+
+fn ram() -> &'static std::sync::Mutex<std::collections::VecDeque<RamMail>> {
+    static R: std::sync::Mutex<std::collections::VecDeque<RamMail>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+    &R
+}
+
+fn ram_put(account: &str, folder: &str, uid: u32, json: &str) {
+    let Ok(mut r) = ram().lock() else { return };
+    r.retain(|m| m.uid != uid || m.account != account || m.folder != folder);
+    if json.len() > RAM_ONE {
+        return;
+    }
+    r.push_back(RamMail { account: account.into(), folder: folder.into(), uid, json: json.into() });
+    while r.iter().map(|m| m.json.len()).sum::<usize>() > RAM_MAX {
+        r.pop_front();
+    }
+}
+
+fn ram_get(account: &str, folder: &str, uid: u32) -> Option<String> {
+    ram().lock().ok()?.iter().find(|m| m.uid == uid && m.account == account && m.folder == folder).map(|m| m.json.clone())
+}
+
+/// Ocena ryzyka i „fałszywy alarm” – zawsze według aktualnych list nadawców, także dla kopii.
+fn judge(app: &tauri::AppHandle, account: &str, folder: &str, m: &mut Msg) {
+    if let Ok((safe, rules)) = spam_io::filters_data(app) {
+        m.safe_key = safe_key(account, folder, m.uid, &m.message_id);
+        m.dismissed = safe.contains(&m.safe_key);
+        // Wiadomości wysłane przez użytkownika nie są oceniane.
+        if m.checks.is_some() && !p::bare_addr(&m.from).eq_ignore_ascii_case(account) {
+            m.risk = assess_imap(m, &rules);
+        }
+    }
+}
+
+/// Zapamiętuje otwartą wiadomość: w pamięci programu, a przy włączonym trybie offline także w zaszyfrowanej bazie.
+fn keep_copy(store: &Store, account: &str, folder: &str, m: &Msg) {
+    let Ok(j) = serde_json::to_string(m) else { return };
+    ram_put(account, folder, m.uid, &j);
+    if !store.enabled() {
+        return;
+    }
+    let row = Row {
+        uid: m.uid,
+        from: m.from.clone(),
+        subject: m.subject.clone(),
+        date_ms: m.date_ms,
+        unread: m.unread,
+        starred: m.starred,
+        thread_key: p::thread_key(Some(&m.references), None, Some(&m.message_id), &m.subject),
+    };
+    if let Ok(r) = serde_json::to_string(&row) {
+        let plain = if m.text.trim().is_empty() { crate::mailtext::strip_html(&m.html) } else { m.text.clone() };
+        let _ = store.mail_put(account, folder, m.uid, m.date_ms, &r, &j, &format!("{} {} {} {plain}", m.subject, m.from, m.to));
+    }
+}
+
 #[tauri::command]
 pub async fn imap_get(app: tauri::AppHandle, store: State<'_, Store>, account: String, folder: String, uid: u32) -> Result<Msg, String> {
     if uid == 0 {
@@ -1781,31 +1888,101 @@ pub async fn imap_get(app: tauri::AppHandle, store: State<'_, Store>, account: S
         }
         Err(e) => return Err(e),
     };
-    if let Ok((safe, rules)) = spam_io::filters_data(&app) {
-        m.safe_key = safe_key(&account, &folder, uid, &m.message_id);
-        m.dismissed = safe.contains(&m.safe_key);
-        // Wiadomości wysłane przez użytkownika nie są oceniane.
-        if !m.offline && !p::bare_addr(&m.from).eq_ignore_ascii_case(&account) {
-            m.risk = assess_imap(&m, &rules);
-        }
-    }
-    if !m.offline && store.enabled() {
-        let row = Row {
-            uid,
-            from: m.from.clone(),
-            subject: m.subject.clone(),
-            date_ms: m.date_ms,
-            unread: false,
-            starred: m.starred,
-            thread_key: p::thread_key(Some(&m.references), None, Some(&m.message_id), &m.subject),
-        };
-        if let (Ok(r), Ok(j)) = (serde_json::to_string(&row), serde_json::to_string(&m)) {
-            let plain = if m.text.trim().is_empty() { crate::mailtext::strip_html(&m.html) } else { m.text.clone() };
-            let _ = store.mail_put(&account, &folder, uid, m.date_ms, &r, &j, &format!("{} {} {} {plain}", m.subject, m.from, m.to));
-        }
+    judge(&app, &account, &folder, &mut m);
+    if !m.offline {
+        keep_copy(&store, &account, &folder, &Msg { unread: false, ..m.clone() });
     }
     trim_memory();
     Ok(m)
+}
+
+/// Kopia wiadomości, bez pytania serwera: pokazywana od razu, a `imap_check` potwierdza ją w tle.
+/// `date_ms` i `from` to dane z listy – kopia innej wiadomości o tym samym numerze nie przejdzie.
+#[tauri::command]
+pub async fn imap_get_cached(app: tauri::AppHandle, store: State<'_, Store>, account: String, folder: String, uid: u32, date_ms: i64) -> Result<Option<Msg>, String> {
+    let json = ram_get(&account, &folder, uid).or_else(|| store.enabled().then(|| store.mail_get(&account, &folder, uid)).flatten());
+    let Some(mut m) = json.and_then(|j| serde_json::from_str::<Msg>(&j).ok()) else { return Ok(None) };
+    if m.uid != uid || m.date_ms != date_ms || m.checks.is_none() {
+        return Ok(None);
+    }
+    judge(&app, &account, &folder, &mut m);
+    Ok(Some(m))
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Check {
+    /// Ta sama wiadomość nadal jest pod tym numerem.
+    pub same: bool,
+    pub starred: bool,
+}
+
+/// Potwierdza kopię na serwerze (ten sam Message-ID) i oznacza wiadomość jako przeczytaną. Kosztuje kilkaset bajtów.
+#[tauri::command]
+pub async fn imap_check(account: String, folder: String, uid: u32, message_id: String) -> Result<Check, String> {
+    if uid == 0 {
+        return Err("Niepoprawny numer wiadomości.".to_string());
+    }
+    let creds = load(&account)?;
+    let mut conn = open(&creds).await?;
+    let res = check_inner(&mut conn, &folder, uid, &message_id).await;
+    conn.bye().await;
+    res
+}
+
+async fn check_inner(conn: &mut Conn, folder: &str, uid: u32, message_id: &str) -> Result<Check, String> {
+    conn.select(folder).await?;
+    let r = conn.ok(&format!("UID FETCH {uid} (UID FLAGS BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")).await?;
+    let hit = r.untagged.iter().find_map(|u| p::parse_fetch(&u.head).filter(|i| i.uid == Some(uid)).zip(u.lits.first()));
+    let Some((info, hdr)) = hit else { return Ok(Check { same: false, starred: false }) };
+    let id = mailparse::parse_headers(hdr).ok().and_then(|(h, _)| h.get_first_value("Message-ID")).unwrap_or_default();
+    let has = |f: &str| info.flags.iter().any(|x| x.eq_ignore_ascii_case(f));
+    if clip(id, 300) != message_id || has("\\Deleted") {
+        return Ok(Check { same: false, starred: false });
+    }
+    if !has("\\Seen") {
+        let _ = conn.cmd(&format!("UID STORE {uid} +FLAGS (\\Seen)")).await;
+    }
+    Ok(Check { same: true, starred: has("\\Flagged") })
+}
+
+/// Pobiera z wyprzedzeniem wiadomość, którą użytkownik prawdopodobnie otworzy jako następną. Nie oznacza jej
+/// jako przeczytanej i nie pobiera dużych załączników. Zwraca `false`, gdy nic nie trzeba było pobierać.
+#[tauri::command]
+pub async fn imap_prefetch(store: State<'_, Store>, account: String, folder: String, uid: u32) -> Result<bool, String> {
+    // Kopie sprzed 1.17 nie mają zapisanego wyniku weryfikacji nadawcy, więc nie liczą się jako gotowe.
+    let ready = |j: String| serde_json::from_str::<Msg>(&j).is_ok_and(|m| m.checks.is_some());
+    if uid == 0 || ram_get(&account, &folder, uid).is_some() || (store.enabled() && store.mail_get(&account, &folder, uid).is_some_and(ready)) {
+        return Ok(false);
+    }
+    #[cfg(target_os = "android")]
+    if !crate::android::unmetered() {
+        return Ok(false);
+    }
+    let creds = load(&account)?;
+    let mut conn = open(&creds).await?;
+    let res = prefetch_inner(&mut conn, &creds, &folder, uid).await;
+    conn.bye().await;
+    let Some(m) = res? else { return Ok(false) };
+    keep_copy(&store, &account, &folder, &m);
+    trim_memory();
+    Ok(true)
+}
+
+async fn prefetch_inner(conn: &mut Conn, creds: &Creds, folder: &str, uid: u32) -> Result<Option<Msg>, String> {
+    conn.select(folder).await?;
+    let f = match fetch_light(conn, uid).await {
+        Some(f) => f,
+        None => {
+            // Bez podziału na części (mała, podpisana, zaszyfrowana): w całości tylko wtedy, gdy jest mała.
+            let r = conn.ok(&format!("UID FETCH {uid} (UID RFC822.SIZE)")).await?;
+            let size = r.untagged.iter().filter_map(|u| body::fetch_items(&u.head, &u.lits)).flatten().find(|(k, _)| k == "RFC822.SIZE").and_then(|(_, v)| v.size());
+            if size.is_none_or(|s| s > WHOLE_MAX) {
+                return Ok(None);
+            }
+            fetch_whole(conn, uid).await?
+        }
+    };
+    build_msg(creds, uid, f).map(Some)
 }
 
 async fn get_inner(conn: &mut Conn, creds: &Creds, folder: &str, uid: u32) -> Result<Msg, String> {
@@ -1814,6 +1991,15 @@ async fn get_inner(conn: &mut Conn, creds: &Creds, folder: &str, uid: u32) -> Re
         Some(f) => f,
         None => fetch_whole(conn, uid).await?,
     };
+    let msg = build_msg(creds, uid, f)?;
+    // Oznaczamy jako przeczytaną (nieudane oznaczenie nie przeszkadza w czytaniu).
+    if msg.unread {
+        let _ = conn.cmd(&format!("UID STORE {uid} +FLAGS (\\Seen)")).await;
+    }
+    Ok(msg)
+}
+
+fn build_msg(creds: &Creds, uid: u32, f: Fetched) -> Result<Msg, String> {
     let (h, _) = mailparse::parse_headers(&f.header).map_err(|e| format!("Nie udało się odczytać wiadomości: {e}"))?;
     let val = |n: &str, max: usize| clip(h.get_first_value(n).unwrap_or_default(), max);
     // Wynikom weryfikacji ufamy tylko na serwerach, które same je dopisują – gdzie indziej mógł to zrobić nadawca.
@@ -1829,7 +2015,7 @@ async fn get_inner(conn: &mut Conn, creds: &Creds, folder: &str, uid: u32) -> Re
         verifier = "google";
         auth = crate::mailinfo::auth_verdict(checks.dmarc.as_deref());
     }
-    let msg = Msg {
+    Ok(Msg {
         uid,
         from: val("From", 200),
         to: val("To", 500),
@@ -1850,115 +2036,120 @@ async fn get_inner(conn: &mut Conn, creds: &Creds, folder: &str, uid: u32) -> Re
         ),
         auth: auth.to_string(),
         verifier: verifier.to_string(),
-        checks,
+        checks: Some(checks),
         risk: crate::mailtext::Risk { level: "none".to_string(), score: 0, reasons: vec![] },
         offline: false,
         safe_key: String::new(),
         dismissed: false,
-    };
-    // Oznaczamy jako przeczytaną (nieudane oznaczenie nie przeszkadza w czytaniu).
-    if msg.unread {
-        let _ = conn.cmd(&format!("UID STORE {uid} +FLAGS (\\Seen)")).await;
-    }
-    Ok(msg)
+    })
 }
 
+/// Jedna akcja na jednej wiadomości (powiadomienia, odkładanie).
 #[tauri::command]
 pub async fn imap_act(account: String, folder: String, uid: u32, action: String) -> Result<ActOut, String> {
-    if uid == 0 {
-        return Err("Niepoprawny numer wiadomości.".to_string());
-    }
+    imap_act_many(account, folder, vec![uid], action).await
+}
+
+/// Ta sama akcja na wielu wiadomościach: kilka poleceń dla całości zamiast kilku dla każdej wiadomości.
+#[tauri::command]
+pub async fn imap_act_many(account: String, folder: String, uids: Vec<u32>, action: String) -> Result<ActOut, String> {
+    check_uids(&uids)?;
     let creds = load(&account)?;
     let mut conn = open(&creds).await?;
-    let res = act_inner(&mut conn, &folder, uid, &action).await;
+    let res = act_inner(&mut conn, &folder, &uids, &action).await;
     conn.bye().await;
     res
 }
 
-/// Gdzie trafiła wiadomość po przeniesieniu (do cofnięcia). Pola puste, gdy serwer nie podał nowego numeru.
-#[derive(Serialize, Default)]
+/// Najwięcej wiadomości w jednej akcji i w jednym poleceniu do serwera.
+const ACT_MAX: usize = 1000;
+const ACT_CHUNK: usize = 200;
+
+fn check_uids(uids: &[u32]) -> Result<(), String> {
+    if uids.is_empty() || uids.contains(&0) {
+        return Err("Niepoprawny numer wiadomości.".to_string());
+    }
+    if uids.len() > ACT_MAX {
+        return Err(format!("Zaznaczono za dużo wiadomości (najwięcej {ACT_MAX} naraz)."));
+    }
+    Ok(())
+}
+
+/// Gdzie trafiły wiadomości po przeniesieniu (do cofnięcia).
+#[derive(Serialize, Default, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ActOut {
     pub folder: Option<String>,
-    pub uid: Option<u32>,
+    /// Pary (stary, nowy numer). Puste, gdy serwer nie podał nowych numerów.
+    pub uids: Vec<(u32, u32)>,
 }
 
-/// Przenosi wiadomość: najpierw kopia, dopiero po jej powodzeniu usunięcie oryginału – nic nie zginie po drodze.
-async fn move_msg(conn: &mut Conn, folder: &str, uid: u32, target: &str) -> Result<Option<u32>, String> {
+/// Przenosi wiadomości: najpierw kopia, dopiero po jej powodzeniu usunięcie oryginałów – nic nie zginie po drodze.
+/// Serwer kopiuje cały zbiór albo nic, więc błąd oznacza, że ta paczka została na miejscu.
+async fn move_msgs(conn: &mut Conn, folder: &str, uids: &[u32], target: &str) -> Result<Vec<(u32, u32)>, String> {
     conn.select(folder).await?;
-    let r = conn.ok(&format!("UID COPY {uid} {}", p::quote(target)?)).await?;
-    let new_uid = p::resp_uid(&r.text, "COPYUID");
-    conn.ok(&format!("UID STORE {uid} +FLAGS (\\Deleted)")).await?;
-    let _ = conn.cmd(&format!("UID EXPUNGE {uid}")).await;
-    Ok(new_uid)
+    let mut out = Vec::new();
+    for part in uids.chunks(ACT_CHUNK) {
+        let set = p::uid_set(part);
+        let r = conn.ok(&format!("UID COPY {set} {}", p::quote(target)?)).await?;
+        out.extend(p::copy_uids(&r.text));
+        conn.ok(&format!("UID STORE {set} +FLAGS.SILENT (\\Deleted)")).await?;
+        let _ = conn.cmd(&format!("UID EXPUNGE {set}")).await;
+    }
+    Ok(out)
 }
 
-/// Przenosi wiadomość do wskazanego folderu (np. cofnięcie usunięcia).
+/// Przenosi wiadomości do wskazanego folderu (przeciąganie, cofnięcie usunięcia).
 #[tauri::command]
-pub async fn imap_move(account: String, folder: String, uid: u32, target: String) -> Result<ActOut, String> {
-    if uid == 0 {
-        return Err("Niepoprawny numer wiadomości.".to_string());
-    }
+pub async fn imap_move(account: String, folder: String, uids: Vec<u32>, target: String) -> Result<ActOut, String> {
+    check_uids(&uids)?;
     let creds = load(&account)?;
     let mut conn = open(&creds).await?;
-    let res = async {
-        let new_uid = move_msg(&mut conn, &folder, uid, &target).await?;
-        Ok(ActOut { folder: Some(target.clone()), uid: new_uid })
-    }
-    .await;
+    let res = move_msgs(&mut conn, &folder, &uids, &target).await;
     conn.bye().await;
-    res
+    Ok(ActOut { uids: res?, folder: Some(target) })
 }
 
-async fn act_inner(conn: &mut Conn, folder: &str, uid: u32, action: &str) -> Result<ActOut, String> {
-    let flag = |add: bool, f: &str| format!("UID STORE {uid} {}FLAGS ({f})", if add { "+" } else { "-" });
-    match action {
-        "read" | "unread" | "star" | "unstar" => {
-            conn.select(folder).await?;
-            let cmd = match action {
-                "read" => flag(true, "\\Seen"),
-                "unread" => flag(false, "\\Seen"),
-                "star" => flag(true, "\\Flagged"),
-                _ => flag(false, "\\Flagged"),
-            };
-            conn.ok(&cmd).await?;
-            Ok(ActOut::default())
+async fn act_inner(conn: &mut Conn, folder: &str, uids: &[u32], action: &str) -> Result<ActOut, String> {
+    let flag = match action {
+        "read" => Some("+FLAGS.SILENT (\\Seen)"),
+        "unread" => Some("-FLAGS.SILENT (\\Seen)"),
+        "star" => Some("+FLAGS.SILENT (\\Flagged)"),
+        "unstar" => Some("-FLAGS.SILENT (\\Flagged)"),
+        _ => None,
+    };
+    if let Some(f) = flag {
+        conn.select(folder).await?;
+        for part in uids.chunks(ACT_CHUNK) {
+            conn.ok(&format!("UID STORE {} {f}", p::uid_set(part))).await?;
         }
-        "trash" | "spam" | "archive" | "inbox" => {
-            let want = action;
-            let (name_pl, here_msg) = match want {
-                "trash" => ("Kosz", "Ta wiadomość już jest w koszu."),
-                "spam" => ("Spam", "Ta wiadomość już jest w Spamie."),
-                "archive" => ("Archiwum", "Ta wiadomość już jest w archiwum."),
-                _ => ("Odebrane", "Ta wiadomość już jest w Odebranych."),
-            };
-            let folders = folders_of(conn).await?;
-            let here = folders.iter().find(|f| f.name == folder).map(|f| f.role.clone()).unwrap_or_default();
-            if here == want {
-                return Err(here_msg.to_string());
-            }
-            let target = folders
-                .iter()
-                .find(|f| f.role == want)
-                .ok_or_else(|| format!("Nie znaleziono folderu: {name_pl}."))?
-                .name
-                .clone();
-            match move_msg(conn, folder, uid, &target).await {
-                Ok(uid) => Ok(ActOut { folder: Some(target), uid }),
-                Err(e) => {
-                    // Folder mógł zmienić nazwę – następnym razem pytamy serwer o aktualną listę.
-                    forget_folders(&conn.key);
-                    Err(e)
-                }
-            }
+        return Ok(ActOut::default());
+    }
+    let (name_pl, here_msg) = match action {
+        "trash" => ("Kosz", "Ta wiadomość już jest w koszu."),
+        "spam" => ("Spam", "Ta wiadomość już jest w Spamie."),
+        "archive" => ("Archiwum", "Ta wiadomość już jest w archiwum."),
+        "inbox" => ("Odebrane", "Ta wiadomość już jest w Odebranych."),
+        _ => return Err("Nieznana akcja.".to_string()),
+    };
+    let folders = folders_of(conn).await?;
+    if folders.iter().any(|f| f.name == folder && f.role == action) {
+        return Err(here_msg.to_string());
+    }
+    let target = folders.iter().find(|f| f.role == action).ok_or_else(|| format!("Nie znaleziono folderu: {name_pl}."))?.name.clone();
+    match move_msgs(conn, folder, uids, &target).await {
+        Ok(uids) => Ok(ActOut { folder: Some(target), uids }),
+        Err(e) => {
+            // Folder mógł zmienić nazwę – następnym razem pytamy serwer o aktualną listę.
+            forget_folders(&conn.key);
+            Err(e)
         }
-        _ => Err("Nieznana akcja.".to_string()),
     }
 }
 
 // ---------- Spam i blokada nadawcy ----------
 
-/// Najwięcej wiadomości IMAP przenoszonych naraz (każda to osobne polecenie na serwerze).
+/// Najwięcej wiadomości IMAP przenoszonych naraz.
 const SENDER_SPAM_CAP: usize = 500;
 
 #[derive(Serialize, Default)]
@@ -2010,9 +2201,11 @@ async fn sender_spam_inner(conn: &mut Conn, email: &str, apply: bool) -> Result<
     }
     let mut out = SenderSpamOut { found: hits.len(), moved: 0, more: hits.len() > SENDER_SPAM_CAP };
     if apply {
-        for (folder, uid) in hits.iter().take(SENDER_SPAM_CAP) {
-            if move_msg(conn, folder, *uid, &target).await.is_ok() {
-                out.moved += 1;
+        hits.truncate(SENDER_SPAM_CAP);
+        for part in hits.chunk_by(|a, b| a.0 == b.0) {
+            let uids: Vec<u32> = part.iter().map(|h| h.1).collect();
+            if move_msgs(conn, &part[0].0, &uids, &target).await.is_ok() {
+                out.moved += uids.len();
             }
         }
     }
@@ -2135,9 +2328,9 @@ async fn scan_account(conn: &mut Conn, app: &tauri::AppHandle, state: &AppState,
         let moved = verdicts.len() as u32;
         for v in verdicts {
             let c = &cands[v.idx];
-            match act_inner(conn, &inbox, c.uid, "spam").await {
+            match act_inner(conn, &inbox, &[c.uid], "spam").await {
                 Ok(to) => {
-                    spam_io::imap_moved(app, spam, c, &v.reason, to.folder.as_deref().unwrap_or(""), to.uid.unwrap_or(0));
+                    spam_io::imap_moved(app, spam, c, &v.reason, to.folder.as_deref().unwrap_or(""), to.uids.first().map_or(0, |u| u.1));
                     out.moved += 1;
                 }
                 Err(e) => out.notes.push(format!("Nie udało się przenieść wiadomości: {e}")),
@@ -2211,7 +2404,7 @@ pub async fn spam_decide(app: tauri::AppHandle, spam: State<'_, SpamState>, id: 
     if is_spam || e.action == "moved" {
         let creds = load(&e.account)?;
         let mut conn = open(&creds).await?;
-        let res = act_inner(&mut conn, &e.folder, e.uid, if is_spam { "spam" } else { "inbox" }).await;
+        let res = act_inner(&mut conn, &e.folder, &[e.uid], if is_spam { "spam" } else { "inbox" }).await;
         conn.bye().await;
         res?;
     }
@@ -2260,7 +2453,7 @@ async fn poll_inner(
     // Nowe wiadomości od zablokowanych nadawców trafiają od razu do Spamu (bez względu na ustawienia filtra).
     if let Ok((_, block)) = spam_io::filters_data(app) {
         for r in unread.iter().copied() {
-            if block.is_blocked(&p::bare_addr(&r.from).to_ascii_lowercase()) && act_inner(conn, &inbox, r.uid, "spam").await.is_ok() {
+            if block.is_blocked(&p::bare_addr(&r.from).to_ascii_lowercase()) && act_inner(conn, &inbox, &[r.uid], "spam").await.is_ok() {
                 moved_uids.push(r.uid);
             }
         }
@@ -2270,8 +2463,8 @@ async fn poll_inner(
         if moved_uids.contains(&uid) {
             continue;
         }
-        if let Ok(to) = act_inner(conn, &inbox, uid, "spam").await {
-            spam_io::imap_moved(app, spam, &cands[v.idx], &v.reason, to.folder.as_deref().unwrap_or(""), to.uid.unwrap_or(0));
+        if let Ok(to) = act_inner(conn, &inbox, &[uid], "spam").await {
+            spam_io::imap_moved(app, spam, &cands[v.idx], &v.reason, to.folder.as_deref().unwrap_or(""), to.uids.first().map_or(0, |u| u.1));
             moved_uids.push(uid);
         }
     }
@@ -2294,7 +2487,7 @@ async fn poll_inner(
                 for a in crate::rules::actions_for(&rules, &r.from, &r.subject) {
                     if let Some(level) = crate::rules::flag_level(a) {
                         let _ = store.prio_set(&format!("i:{account}:{inbox}:{}", r.uid), level);
-                    } else if act_inner(conn, &inbox, r.uid, a).await.is_ok() {
+                    } else if act_inner(conn, &inbox, &[r.uid], a).await.is_ok() {
                         silenced.push(r.uid);
                     }
                 }
@@ -3022,7 +3215,7 @@ mod account_tests {
         let _ = std::fs::remove_dir_all(&dir);
         let s = Store::open(&dir, &"k".repeat(43));
         let row = Row { uid: 5, from: "A <a@x.pl>".into(), subject: "T".into(), date_ms: 1, unread: true, starred: false, thread_key: "k".into() };
-        let page = Page { rows: vec![row], next: Some(25), total: 30, offline: false };
+        let page = Page { rows: vec![row], next: Some(25), total: 30, offline: false, validity: 1 };
         let down = "Nie można połączyć z serwerem imap.x.pl: brak sieci";
         off_save(&s, "a@x.pl", "INBOX", &page);
         assert!(off_page(&s, "a@x.pl", "INBOX", down).is_none(), "tryb offline wyłączony");
@@ -3034,11 +3227,21 @@ mod account_tests {
         let m = Msg {
             uid: 5, from: "A".into(), to: String::new(), cc: String::new(), subject: "T".into(), date_ms: 1, message_id: String::new(),
             references: String::new(), reply_to: String::new(), text: "treść".into(), html: String::new(), attachments: vec![], unread: false,
-            starred: false, unsubscribe: None, auth: "verified".into(), verifier: "wp".into(), checks: Default::default(),
+            starred: false, unsubscribe: None, auth: "verified".into(), verifier: "wp".into(), checks: Some(Default::default()),
             risk: crate::mailtext::Risk { level: "none".into(), score: 0, reasons: vec![] }, offline: false, safe_key: "w1".into(), dismissed: false,
         };
         let back: Msg = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
         assert_eq!((back.text.as_str(), back.auth.as_str()), ("treść", "verified"));
+        // Kopia z wersji 1.16 (bez wyniku weryfikacji) daje się odczytać, ale widać, że jest niepełna.
+        let mut old = serde_json::to_value(&m).unwrap();
+        old.as_object_mut().unwrap().remove("checks");
+        assert!(serde_json::from_value::<Msg>(old).unwrap().checks.is_none());
+        // Przenumerowany folder: kopie treści znikają, bo numery wskazywałyby inne wiadomości.
+        keep_copy(&s, "a@x.pl", "INBOX", &m);
+        save_page(&s, "a@x.pl", "INBOX", &page);
+        assert!(s.mail_get("a@x.pl", "INBOX", 5).is_some() && ram_get("a@x.pl", "INBOX", 5).is_some());
+        save_page(&s, "a@x.pl", "INBOX", &Page { validity: 2, ..page });
+        assert!(s.mail_get("a@x.pl", "INBOX", 5).is_none() && ram_get("a@x.pl", "INBOX", 5).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3183,11 +3386,27 @@ mod live_tests {
         assert_eq!(hit.rows.iter().map(|r| r.uid).collect::<Vec<_>>(), [page.rows[1].uid]);
         assert_eq!(search_inner(&mut conn, &f.name, "temat:Zażółć").await.unwrap().rows.len(), 2);
         assert!(!fetch_preview(&mut conn, &f.name, page.rows[0].uid, 12_000).await.unwrap().text.is_empty());
-        let to = act_inner(&mut conn, &f.name, page.rows[0].uid, "spam").await.unwrap();
-        assert_eq!(to.folder.as_deref(), Some("Spam"));
-        let back = act_inner(&mut conn, "Spam", to.uid.unwrap(), "inbox").await.unwrap();
-        assert!(back.uid.unwrap() > 0);
-        act_inner(&mut conn, "INBOX", back.uid.unwrap(), "trash").await.unwrap();
+        // Cała paczka jednym poleceniem; nieistniejący numer nie przeszkadza, a pary numerów pozwalają cofnąć.
+        let all = [page.rows[0].uid, page.rows[1].uid, 9_999];
+        let to = act_inner(&mut conn, &f.name, &all, "spam").await.unwrap();
+        assert_eq!((to.folder.as_deref(), to.uids.len()), (Some("Spam"), 2));
+        let back = move_msgs(&mut conn, "Spam", &to.uids.iter().map(|x| x.1).collect::<Vec<_>>(), &f.name).await.unwrap();
+        assert_eq!(back.len(), 2);
+        let page = list_inner(&mut conn, &f.name, 0).await.unwrap();
+        assert!(page.rows.len() == 2 && page.validity > 0);
+        let uids: Vec<u32> = page.rows.iter().map(|r| r.uid).collect();
+        act_inner(&mut conn, &f.name, &uids, "unread").await.unwrap();
+        // Pobranie z wyprzedzeniem nie oznacza jako przeczytanej; potwierdzenie kopii już tak.
+        let c = creds("", "tajne", Sec::Tls);
+        let m = prefetch_inner(&mut conn, &c, &f.name, uids[0]).await.unwrap().unwrap();
+        assert!(m.unread && list_inner(&mut conn, &f.name, 0).await.unwrap().rows.iter().all(|r| r.unread));
+        assert!(!check_inner(&mut conn, &f.name, uids[0], "<inna@x>").await.unwrap().same);
+        assert!(!check_inner(&mut conn, &f.name, 9_999, &m.message_id).await.unwrap().same);
+        assert!(check_inner(&mut conn, &f.name, uids[0], &m.message_id).await.unwrap().same);
+        let after = list_inner(&mut conn, &f.name, 0).await.unwrap();
+        assert!(!after.rows.iter().find(|r| r.uid == uids[0]).unwrap().unread);
+        act_inner(&mut conn, &f.name, &uids, "trash").await.unwrap();
+        assert!(list_inner(&mut conn, &f.name, 0).await.unwrap().rows.is_empty());
         conn.ok(&format!("DELETE {}", p::quote(&f.name).unwrap())).await.unwrap();
     }
 

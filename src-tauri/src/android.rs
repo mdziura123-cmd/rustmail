@@ -91,6 +91,11 @@ pub fn set_bars(color: &str, dark: bool) -> Result<(), String> {
     call::<serde_json::Value>("setBars", BarsArgs { color, dark }).map(|_| ())
 }
 
+/// Czy połączenie jest bez limitu danych (zwykle Wi‑Fi). W razie wątpliwości: nie.
+pub fn unmetered() -> bool {
+    call::<Flag>("unmetered", serde_json::json!({})).is_ok_and(|f| f.value)
+}
+
 /// Chowa aplikację bez jej zamykania.
 pub fn move_to_back() -> Result<(), String> {
     call::<serde_json::Value>("moveToBack", serde_json::json!({})).map(|_| ())

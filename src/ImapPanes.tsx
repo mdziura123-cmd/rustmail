@@ -1,39 +1,27 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errText } from "./api";
-import { Attachments } from "./Attachments";
 import { ReceiveButton } from "./ReceiveButton";
-import { MessageBody } from "./MessageBody";
-import { MessageMeta } from "./MessageMeta";
-import { PgpMessage } from "./PgpMessage";
-import { RiskBanner } from "./RiskBanner";
-import { MuteButton } from "./MuteButton";
-import { SenderSpamButton } from "./SenderSpamButton";
-import { trainImap } from "./imapTrain";
 import { useStable } from "./useStable";
-import type { ImapActOut, ImapFolder, ImapMsg, ImapRow, MessageView } from "./types";
-import { commandFor, isTypingTarget } from "./shortcuts";
-import { fmtDate, fmtFull } from "./util";
+import type { ImapFolder, ImapRow } from "./types";
+import { fmtDate } from "./util";
 import { ActIcon } from "./ActIcon";
 import { useContextMenu, type MenuEntry } from "./ContextMenu";
 import { FOLDERS } from "./folders";
 import { imapPrioKey, sortSearchResults } from "./prioSort";
 import { prio, usePrioLevels } from "./prio";
 import { useFlagsFirst, flagsFirst, setFlagsFirst } from "./listPrefs";
-import { PickBar, ReaderBar, ReplyBar, Sheet, SheetAct, SheetGroup } from "./Sheet";
-import { toggleViewTools } from "./readerPrefs";
+import { PickBar } from "./Sheet";
 import { flagMatches, type FlagFilter } from "./searchQuery";
-import { PrioFlag, PrioMenu } from "./PrioUi";
+import { PrioFlag } from "./PrioUi";
 import { EmptyState, emptyFor, ListSkeleton } from "./Empty";
-import { printReader } from "./printing";
 import { dragSource, RowActions, usePullRefresh, type DragMail, type dropTarget, type RowAct, type swipeRow } from "./rowExtras";
-import { QuickReply } from "./QuickReply";
 import { getThreadView, groupRows, setThreadView } from "./threads";
 import { Avatar } from "./Avatar";
-import { ContactCard } from "./ContactCard";
 import { clientRect, listText } from "./display";
 import { senderName } from "./people";
 import { logEvent } from "./eventLog";
-import { IS_ANDROID } from "./platform";
+import { emailOf } from "./mailView";
+import { accHue, accLabel, ALL, merge, nextPart, toShared, type Part } from "./unified";
 
 const FOLDER_ICON = Object.fromEntries(FOLDERS.map((f) => [f.id, f])) as Record<string, (typeof FOLDERS)[number]>;
 const OTHER_ICON = "M3 7h7l2 2h9v10H3z";
@@ -66,23 +54,26 @@ export function folderDisplay(folders: ImapFolder[]): Record<string, { label: st
   return out;
 }
 
-const emailOf = (from: string) => (/<([^>]+)>/.exec(from)?.[1] ?? from).trim().toLowerCase();
-
-export function toView(m: ImapMsg): MessageView {
-  return {
-    id: String(m.uid), from: m.from, fromEmail: emailOf(m.from), mine: false, dateMs: m.dateMs,
-    body: m.text, htmlOnly: !m.text && !!m.html, html: m.html, attachments: [], to: m.to, cc: m.cc,
-    replyTo: m.replyTo, messageId: m.messageId, references: m.references, risk: m.risk ?? { level: "none", score: 0, reasons: [] },
-    unsubscribe: m.unsubscribe ?? null,
-    auth: m.auth ?? "unknown",
-  };
-}
-
 /** Zawartość pierwszego ekranu konta (z pamięci albo z serwera). */
 interface StartView { folders: ImapFolder[]; folder: string; rows: ImapRow[]; next: number | null; counts: Record<string, number> }
 
-/** Stan widoku jednego konta: foldery, bieżący folder i lista wiadomości. */
-export function useImapView(account: string | null) {
+/** Listy folderów obejrzanych w tej sesji: po powrocie do folderu widać je od razu, a aktualna przychodzi po chwili. */
+const seen = new Map<string, { rows: ImapRow[]; next: number | null }>();
+const seenKey = (account: string, folder: string) => account + "\n" + folder;
+/** Zapomina listy konta usuniętego z aplikacji. */
+export function forgetLists(account: string) {
+  for (const k of [...seen.keys()]) if (k.startsWith(account + "\n") || k.startsWith(ALL + "\n")) seen.delete(k);
+}
+
+/** Część wspólnej skrzynki razem z folderami konta (potrzebne do zapamiętania pierwszego ekranu). */
+interface AccPart extends Part { folders: ImapFolder[]; counts: Record<string, number>; offline: boolean; err: string | null }
+const SHARED: ImapFolder[] = [{ name: ALL, label: "Odebrane", role: "inbox" }];
+
+/** Wiadomości schowane z listy przed odpowiedzią serwera: `done` po powodzeniu, `undo` przywraca je po błędzie. */
+export interface Held { done: () => void; undo: (ids: number[]) => void }
+
+/** Stan widoku jednego konta albo wspólnej skrzynki (`account` = ALL, wtedy `accs` to adresy wszystkich kont). */
+export function useImapView(account: string | null, accs: string[]) {
   const [folders, setFolders] = useState<ImapFolder[]>([]);
   const [folder, setFolder] = useState("");
   const [rows, setRows] = useState<ImapRow[]>([]);
@@ -101,6 +92,19 @@ export function useImapView(account: string | null) {
   const rowsRef = useRef<ImapRow[]>([]);
   rowsRef.current = rows;
   const countsTimer = useRef(0);
+  /** Wiadomości w trakcie przenoszenia: nie wracają na listę, nawet gdy odświeży się ona przed odpowiedzią serwera. */
+  const moving = useRef(new Set<string>());
+  const parts = useRef<AccPart[]>([]);
+  const at = useRef({ account, folder });
+  at.current = { account, folder };
+  const shared = account === ALL;
+  const accKey = shared ? accs.join("\n") : "";
+
+  /** Kolejność listy: od najnowszych, a przy „flagi na górze” najpierw oznaczone. */
+  const order = (acc: string, name: string, l: ImapRow[]) => {
+    const vis = moving.current.size > 0 ? l.filter((r) => !moving.current.has(imapPrioKey(acc, name, r.uid))) : l;
+    return flagsFirst() ? sortSearchResults(vis, (r) => r.dateMs, (r) => prio.get(imapPrioKey(acc, name, r.uid))) : vis;
+  };
 
   // Wyniki wyszukiwania (albo cała lista przy włączonym „flagi na górze”) układają się na nowo, gdy zmieni się flaga.
   useEffect(() => {
@@ -114,15 +118,24 @@ export function useImapView(account: string | null) {
 
   // Licznik nieprzeczytanych zmienia się od razu, a po chwili jest odświeżany z serwera (prawdziwa wartość).
   const bumpCount = (name: string, d: number) => {
+    if (d === 0) return;
     setCounts((c) => (name in c ? { ...c, [name]: Math.max(0, c[name] + d) } : c));
     window.clearTimeout(countsTimer.current);
     if (account) countsTimer.current = window.setTimeout(() => loadCounts(account), 1500);
   };
   const loadCounts = useCallback((acc: string) => {
-    api.imapCounts(acc).then((c) => setCounts(Object.fromEntries(c.map((x) => [x.name, x.unseen])))).catch(() => {});
+    if (acc !== ALL) {
+      api.imapCounts(acc).then((c) => { if (at.current.account === acc) setCounts(Object.fromEntries(c.map((x) => [x.name, x.unseen]))); }).catch(() => {});
+      return;
+    }
+    void Promise.all(parts.current.map((p) => api.imapCounts(p.account).then((c) => { p.counts = Object.fromEntries(c.map((x) => [x.name, x.unseen])); }).catch(() => undefined)))
+      .then(() => { if (at.current.account === ALL) setCounts(sharedCounts()); });
   }, []);
+  const sharedCounts = () => ({ [ALL]: parts.current.reduce((n, p) => n + (p.counts[p.folder] ?? 0), 0) });
 
-  const load = useCallback(async (acc: string, name: string, offset: number, append: boolean) => {
+  // ---------- Jedno konto ----------
+  const load = async (acc: string, name: string, offset: number, append: boolean) => {
+    if (acc === ALL) { await (append ? moreShared() : loadShared()); return; }
     const my = ++seq.current;
     setLoading(true); setErr(null);
     try {
@@ -130,25 +143,108 @@ export function useImapView(account: string | null) {
       if (my !== seq.current) return;
       await prio.ensure(p.rows.map((r) => imapPrioKey(acc, name, r.uid)));
       if (my !== seq.current) return;
-      const lv = (r: ImapRow) => prio.get(imapPrioKey(acc, name, r.uid));
-      const ord = (l: ImapRow[]) => (flagsFirst() ? sortSearchResults(l, (r) => r.dateMs, lv) : l);
       // Nowa poczta mogła przesunąć numerację stron – ta sama wiadomość nie może być na liście dwa razy.
-      setRows((prev) => ord(append ? [...prev, ...p.rows.filter((r) => !prev.some((x) => x.uid === r.uid))] : p.rows));
+      setRows((prev) => order(acc, name, append ? [...prev, ...p.rows.filter((r) => !prev.some((x) => x.uid === r.uid))] : p.rows));
       setNext(p.next); setOffline(Boolean(p.offline));
     } catch (e) { if (my === seq.current) setErr(errText(e)); }
     finally { if (my === seq.current) setLoading(false); }
-  }, []);
+  };
+
+  /** Otwiera folder: najpierw lista z pamięci (sesji albo zaszyfrowanej bazy), potem aktualna z serwera. */
+  const show = (acc: string, name: string) => {
+    const had = seen.get(seenKey(acc, name));
+    setFolder(name); setNext(null); setRows(order(acc, name, had?.rows ?? []));
+    let fresh = false;
+    void load(acc, name, 0, false).finally(() => { fresh = true; });
+    if (had || acc === ALL) return;
+    const my = seq.current;
+    api.imapListCached(acc, name).then(async (p) => {
+      if (!p || p.rows.length === 0) return;
+      await prio.ensure(p.rows.map((r) => imapPrioKey(acc, name, r.uid)));
+      if (my === seq.current && !fresh) setRows((prev) => (prev.length > 0 ? prev : order(acc, name, p.rows)));
+    }).catch(() => undefined);
+  };
+
+  // ---------- Wspólna skrzynka ----------
+  const publish = async (my: number) => {
+    await prio.ensure(parts.current.flatMap((p) => p.rows.map((r) => imapPrioKey(ALL, ALL, r.uid))));
+    if (my !== seq.current) return;
+    const m = merge(parts.current);
+    setRows(order(ALL, ALL, m.rows));
+    setNext(m.more ? 1 : null);
+    setCounts(sharedCounts());
+    setOffline(parts.current.length > 0 && parts.current.every((p) => p.offline));
+    const bad = parts.current.filter((p) => p.err);
+    setErr(bad.length > 0 ? bad.map((p) => `${p.account}: ${p.err}`).join(" · ") : null);
+  };
+  /** Odświeża konta równolegle; każde pokazuje się, gdy tylko odpowie, więc wolny serwer nie wstrzymuje reszty. */
+  const loadShared = async (only?: string) => {
+    const my = ++seq.current;
+    setLoading(true);
+    await Promise.all(parts.current.filter((p) => !only || p.account === only).map(async (p) => {
+      try {
+        if (p.folder) {
+          const r = await api.imapList(p.account, p.folder, 0);
+          if (my !== seq.current) return;
+          Object.assign(p, { rows: toShared(p.account, p.folder, r.rows), next: r.next, offline: Boolean(r.offline), err: null });
+        } else {
+          const s = await api.imapStart(p.account);
+          if (my !== seq.current) return;
+          const c = Object.fromEntries(s.counts.map((x) => [x.name, x.unseen]));
+          Object.assign(p, { folders: s.folders, folder: s.folder, counts: c, rows: toShared(p.account, s.folder, s.page.rows), next: s.page.next, offline: Boolean(s.page.offline), err: null });
+          if (!s.page.offline) void api.startCachePut("i:" + p.account, { folders: s.folders, folder: s.folder, rows: s.page.rows.slice(0, 25), next: null, counts: c } satisfies StartView).catch(() => undefined);
+        }
+      } catch (e) { if (my !== seq.current) return; p.err = errText(e); }
+      await publish(my);
+    }));
+    if (my === seq.current) setLoading(false);
+  };
+  const moreShared = async () => {
+    const my = ++seq.current;
+    setLoading(true);
+    const before = rowsRef.current.length;
+    for (let i = 0; i < 6; i++) {
+      const p = nextPart(parts.current);
+      if (!p || p.next === null) break;
+      try {
+        const r = await api.imapList(p.account, p.folder, p.next);
+        if (my !== seq.current) return;
+        p.rows = [...p.rows, ...toShared(p.account, p.folder, r.rows).filter((x) => !p.rows.some((y) => y.uid === x.uid))];
+        p.next = r.next;
+      } catch (e) { if (my === seq.current) { setErr(`${p.account}: ${errText(e)}`); setLoading(false); } return; }
+      if (merge(parts.current).rows.length >= before + 25) break;
+    }
+    await publish(my);
+    if (my === seq.current) setLoading(false);
+  };
 
   useEffect(() => {
     seq.current++;
     setFolders([]); setFolder(""); setRows([]); setNext(null); setErr(null); setTerm(""); setCounts({}); setOffline(false); setUnreadView(false);
     if (!account) return;
+    const t0 = performance.now();
+    if (account === ALL) {
+      parts.current = accs.map((a) => ({ account: a, folder: "", rows: [], next: null, folders: [], counts: {}, offline: false, err: null }));
+      setFolders(SHARED); setFolder(ALL);
+      if (accs.length === 0) { setLoading(true); return; }
+      const mine = parts.current;
+      // Zapamiętane pierwsze strony kont (od razu), potem aktualne z serwerów.
+      for (const p of mine) {
+        api.startCacheGet<StartView>("i:" + p.account).then((c) => {
+          if (!c || parts.current !== mine || p.folder || !Array.isArray(c.rows)) return;
+          p.rows = toShared(p.account, c.folder, c.rows); p.counts = c.counts;
+          const my = seq.current;
+          void publish(my);
+        }).catch(() => undefined);
+      }
+      void loadShared().then(() => logEvent("Start", `Wspólna skrzynka po ${Math.round(performance.now() - t0)} ms.`));
+      return;
+    }
     const my = seq.current;
     let dead = false;
     let fresh = false;
     setLoading(true);
-    const t0 = performance.now();
-    const show = async (s: StartView) => {
+    const first = async (s: StartView) => {
       await prio.ensure(s.rows.map((r) => imapPrioKey(account, s.folder, r.uid)));
       if (dead) return false;
       setFolders(s.folders);
@@ -156,37 +252,55 @@ export function useImapView(account: string | null) {
       // Gdy w międzyczasie wybrano inny folder albo wyszukiwanie, lista zostaje bez zmian.
       if (my !== seq.current) return true;
       setFolder(s.folder);
-      setRows(flagsFirst() ? sortSearchResults(s.rows, (r) => r.dateMs, (r) => prio.get(imapPrioKey(account, s.folder, r.uid))) : s.rows);
+      setRows(order(account, s.folder, s.rows));
       setNext(s.next);
       return true;
     };
     // Najpierw lista z poprzedniego razu (od razu), potem aktualna z serwera.
     api.startCacheGet<StartView>("i:" + account).then(async (c) => {
       if (!c || dead || fresh || !Array.isArray(c.rows) || !Array.isArray(c.folders)) return;
-      if (await show({ ...c, next: null })) logEvent("Start", `Zapamiętana lista po ${Math.round(performance.now() - t0)} ms.`);
+      if (await first({ ...c, next: null })) logEvent("Start", `Zapamiętana lista po ${Math.round(performance.now() - t0)} ms.`);
     }).catch(() => undefined);
     api.imapStart(account).then(async (s) => {
       fresh = true;
       if (!dead) setOffline(Boolean(s.page.offline));
-      if (await show({ folders: s.folders, folder: s.folder, rows: s.page.rows, next: s.page.next, counts: Object.fromEntries(s.counts.map((x) => [x.name, x.unseen])) })) {
+      if (await first({ folders: s.folders, folder: s.folder, rows: s.page.rows, next: s.page.next, counts: Object.fromEntries(s.counts.map((x) => [x.name, x.unseen])) })) {
         logEvent("Start", `Lista z serwera po ${Math.round(performance.now() - t0)} ms.`);
       }
     }).catch((e) => { if (!dead && my === seq.current) setErr(errText(e)); })
       .finally(() => { if (!dead && my === seq.current) setLoading(false); });
     return () => { dead = true; };
-  }, [account]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [account, accKey]);
 
   // Zapamiętanie pierwszej strony skrzynki odbiorczej na następne uruchomienie.
   const inbox = (folders.find((x) => x.role === "inbox") ?? folders[0])?.name;
   useEffect(() => {
-    if (!account || !folder || folder !== inbox || term || unreadView || loading || err) return;
+    if (!account || !folder || term || unreadView || loading || err) return;
+    if (!shared) seen.set(seenKey(account, folder), { rows: rows.slice(0, 100), next });
+    if (folder !== inbox || shared) return;
     const t = window.setTimeout(() => {
       const newest = [...rows].sort((a, b) => b.dateMs - a.dateMs).slice(0, 25);
       void api.startCachePut("i:" + account, { folders, folder, rows: newest, next: null, counts } satisfies StartView).catch(() => undefined);
     }, 1500);
     return () => window.clearTimeout(t);
-  }, [account, folders, folder, inbox, rows, counts, term, unreadView, loading, err]);
+  }, [account, shared, folders, folder, inbox, rows, next, counts, term, unreadView, loading, err]);
 
+  /** Wyszukiwanie w folderze konta albo w Odebranych wszystkich kont. */
+  const find = async (acc: string, inFolder: string, q: string) => {
+    const att = q.match(/^za[łl]acznik:\s*(.+)$/i);
+    return att ? api.imapSearchAttachments(acc, inFolder, att[1]) : api.imapSearch(acc, inFolder, q);
+  };
+  const findShared = async (q: string) => {
+    const ready = parts.current.filter((p) => p.folder);
+    const got = await Promise.allSettled(ready.map((p) => find(p.account, p.folder, q)));
+    const bad = got.flatMap((g, i) => (g.status === "rejected" ? [`${ready[i].account}: ${errText(g.reason)}`] : []));
+    if (bad.length > 0 && bad.length === ready.length) throw bad.join(" · ");
+    return {
+      rows: got.flatMap((g, i) => (g.status === "fulfilled" ? toShared(ready[i].account, ready[i].folder, g.value.rows) : [])),
+      offline: got.every((g) => g.status === "fulfilled" && Boolean(g.value.offline)), warn: bad.join(" · "),
+    };
+  };
   const search = async (q: string, flag: FlagFilter = flagRef.current, inFolder: string = folder, unreadTab = false) => {
     if (!account || !inFolder || !q.trim()) return;
     flagRef.current = flag;
@@ -194,39 +308,84 @@ export function useImapView(account: string | null) {
     const my = ++seq.current;
     setTerm(q.trim()); setLoading(true); setErr(null);
     try {
-      const att = q.trim().match(/^za[łl]acznik:\s*(.+)$/i);
-      const p = att ? await api.imapSearchAttachments(account, inFolder, att[1]) : await api.imapSearch(account, inFolder, q.trim());
+      const p = shared ? await findShared(q.trim()) : { ...(await find(account, inFolder, q.trim())), warn: "" };
       if (my !== seq.current) return;
       await prio.ensure(p.rows.map((r) => imapPrioKey(account, inFolder, r.uid)));
       if (my !== seq.current) return;
       const lv = (r: ImapRow) => prio.get(imapPrioKey(account, inFolder, r.uid));
-      setRows(sortSearchResults(p.rows.filter((r) => flagMatches(lv(r), flag)), (r) => r.dateMs, lv)); setNext(null); setOffline(Boolean(p.offline));
+      const vis = p.rows.filter((r) => flagMatches(lv(r), flag) && !moving.current.has(imapPrioKey(account, inFolder, r.uid)));
+      setRows(sortSearchResults(vis, (r) => r.dateMs, lv)); setNext(null); setOffline(Boolean(p.offline));
+      if (p.warn) setErr(p.warn);
     } catch (e) { if (my === seq.current) setErr(errText(e)); }
     finally { if (my === seq.current) setLoading(false); }
+  };
+
+  /** Zmiana wierszy także w częściach wspólnej skrzynki, żeby nie cofnęło jej doczytanie kolejnego konta. */
+  const inParts = (f: (rows: ImapRow[], p: AccPart) => ImapRow[]) => { for (const p of parts.current) p.rows = f(p.rows, p); };
+  const drop = (ids: number[]) => {
+    const gone = new Set(ids);
+    const old = rowsRef.current.filter((r) => gone.has(r.uid));
+    if (old.length === 0) return old;
+    setRows((prev) => prev.filter((r) => !gone.has(r.uid)));
+    // Strony liczą się od góry folderu, więc po usunięciu n wiadomości następna zaczyna się o n wcześniej.
+    if (shared) inParts((l, p) => { const k = l.filter((r) => !gone.has(r.uid)); if (p.next !== null) p.next = Math.max(0, p.next - (l.length - k.length)); return k; });
+    else if (!term) setNext((n) => (n === null ? null : Math.max(0, n - old.length)));
+    bumpCount(folder, -old.filter((r) => r.unread).length);
+    return old;
   };
 
   // Stałe odwołania: lista i panel folderów rysują się tylko po zmianie danych, a nie po każdej zmianie w oknie.
   const act = useStable({
     pickUnread: () => {
       const inbox = folders.find((x) => x.role === "inbox");
-      if (account && inbox) { setFolder(inbox.name); void search("is:unread", "any", inbox.name, true); }
+      if (account && inbox) { setFolder(inbox.name); setRows([]); setNext(null); void search("is:unread", "any", inbox.name, true); }
     },
-    pick: (name: string) => { if (account) { setUnreadView(false); setTerm(""); setFolder(name); void load(account, name, 0, false); } },
-    refresh: () => { if (account && folder) { if (term) { void search(term); } else void load(account, folder, 0, false); loadCounts(account); } },
+    pick: (name: string) => { if (account) { setUnreadView(false); setTerm(""); show(account, name); } },
+    refresh: (only?: string) => {
+      if (!account || !folder) return;
+      if (term) void search(term);
+      else if (shared) void loadShared(only);
+      else void load(account, folder, 0, false);
+      loadCounts(account);
+    },
     search: (q: string, flag: FlagFilter = "any") => void search(q, flag),
-    clearSearch: () => { setTerm(""); setUnreadView(false); flagRef.current = "any"; if (account && folder) void load(account, folder, 0, false); },
+    clearSearch: () => {
+      setTerm(""); setUnreadView(false); flagRef.current = "any";
+      if (!account || !folder) return;
+      if (shared) setRows(order(ALL, ALL, merge(parts.current).rows));
+      show(account, folder);
+    },
     more: () => { if (account && folder && next !== null) void load(account, folder, next, true); },
-    patch: (uid: number, p: Partial<ImapRow>) => {
-      const old = rowsRef.current.find((r) => r.uid === uid);
-      setRows((prev) => prev.map((r) => (r.uid === uid ? { ...r, ...p } : r)));
-      if (old && p.unread !== undefined && p.unread !== old.unread) bumpCount(folder, p.unread ? 1 : -1);
+    patch: (ids: number | number[], p: Partial<ImapRow>) => {
+      const set = new Set(typeof ids === "number" ? [ids] : ids);
+      const change = (l: ImapRow[]) => l.map((r) => (set.has(r.uid) ? { ...r, ...p } : r));
+      if (p.unread !== undefined) bumpCount(folder, rowsRef.current.filter((r) => set.has(r.uid) && r.unread !== p.unread).length * (p.unread ? 1 : -1));
+      setRows(change);
+      if (shared) inParts(change);
     },
     /** Po założeniu folderu (import): sama lista folderów, bez zmiany widoku. */
-    reloadFolders: () => { if (account) { api.imapFolders(account).then(setFolders).catch(() => undefined); loadCounts(account); } },
-    remove: (uid: number) => {
-      const old = rowsRef.current.find((r) => r.uid === uid);
-      setRows((prev) => prev.filter((r) => r.uid !== uid));
-      if (old?.unread) bumpCount(folder, -1);
+    reloadFolders: () => { if (account && !shared) { api.imapFolders(account).then(setFolders).catch(() => undefined); loadCounts(account); } },
+    remove: (ids: number | number[]) => { drop(typeof ids === "number" ? [ids] : ids); },
+    /** Chowa wiadomości od razu, zanim serwer potwierdzi przeniesienie. */
+    hold: (ids: number[]): Held => {
+      const where = { account: account ?? "", folder };
+      const key = (id: number) => imapPrioKey(where.account, where.folder, id);
+      ids.forEach((id) => moving.current.add(key(id)));
+      const old = drop(ids);
+      return {
+        // Lista pobierana w trakcie przenoszenia mogła jeszcze zawierać te wiadomości – dlatego dopiero po chwili.
+        done: () => { window.setTimeout(() => ids.forEach((id) => moving.current.delete(key(id))), 8000); },
+        undo: (back) => {
+          back.forEach((id) => moving.current.delete(key(id)));
+          const rowsBack = old.filter((r) => back.includes(r.uid));
+          if (rowsBack.length === 0 || at.current.account !== where.account || at.current.folder !== where.folder) return;
+          const merged = (l: ImapRow[], add: ImapRow[]) => [...l, ...add.filter((r) => !l.some((x) => x.uid === r.uid))].sort((a, b) => b.dateMs - a.dateMs);
+          setRows((prev) => order(where.account, where.folder, merged(prev, rowsBack)));
+          if (where.account === ALL) inParts((l, p) => { const add = rowsBack.filter((r) => r.acc === p.account); if (p.next !== null) p.next += add.length; return merged(l, add); });
+          else setNext((n) => (n === null ? null : n + rowsBack.length));
+          bumpCount(where.folder, rowsBack.filter((r) => r.unread).length);
+        },
+      };
     },
   });
   return useMemo(
@@ -265,13 +424,15 @@ export const ImapSidebarNav = memo(function ImapSidebarNav({ imap, drop }: { ima
 });
 
 /** Jeden wiersz listy. Rysuje się tylko wtedy, gdy zmieni się ta wiadomość, jej zaznaczenie, flaga albo rozwinięcie. */
-const ImapRowItem = memo(function ImapRowItem({ r, unread, active, picked, head, extra, expanded, level, group, acts, swipe, drag, onRowClick, onToggle, bind }: {
+const ImapRowItem = memo(function ImapRowItem({ r, unread, active, picked, head, extra, expanded, level, group, tag, acts, swipe, drag, onRowClick, onToggle, bind }: {
   r: ImapRow; unread: boolean; active: boolean; picked: boolean; head: boolean;
   /** Ile starszych wiadomości tej rozmowy kryje się pod wierszem. */
   extra: number; expanded: boolean; level: number; group: string;
   /** Rola folderu i sposób pokazywania tekstu – ich zmiana rysuje wiersz na nowo. */
   role: string; disp: number;
   acts: (r: ImapRow) => RowAct[]; swipe: (r: ImapRow) => ReturnType<typeof swipeRow>; drag: (r: ImapRow) => DragMail;
+  /** Oznaczenie konta (tylko na wspólnej liście). */
+  tag: string;
   onRowClick: (e: React.MouseEvent, r: ImapRow) => void; onToggle: (group: string) => void;
   bind: (r: ImapRow) => ReturnType<ReturnType<typeof useContextMenu>["bind"]>;
 }) {
@@ -282,7 +443,7 @@ const ImapRowItem = memo(function ImapRowItem({ r, unread, active, picked, head,
         <Avatar className="row-av" name={senderName(r.from)} email={emailOf(r.from)} size={head ? 32 : 24} />
         <span className="who" title={r.from}>{unread && <i className="udot" role="img" aria-label="Nieprzeczytana" />}{senderName(r.from)}</span>
         <span className="when"><PrioFlag level={level} />{r.starred ? "★ " : ""}{fmtDate(r.dateMs)}</span>
-        <span className="subj">{listText(r.subject) || "(bez tematu)"}</span>
+        <span className="subj">{tag && <span className="acc-tag" title={r.acc} style={{ ["--hue" as string]: accHue(r.acc ?? "") }}>{tag}</span>}{listText(r.subject) || "(bez tematu)"}</span>
       </button>
       {head && extra > 0 && (
         <button className="thr-count" aria-expanded={expanded} onClick={() => onToggle(group)}
@@ -295,8 +456,10 @@ const ImapRowItem = memo(function ImapRowItem({ r, unread, active, picked, head,
   );
 });
 
-export const ImapListPane = memo(function ImapListPane({ imap, role, openUid, selected, disp, onRowClick, onSelectAll, onClear, onBulk, rowMenu, menuButton, rowActs, rowSwipe, rowDrag, onPullRefresh, saveSearch, notice }: {
-  imap: ImapView; role: string; openUid: number | null; selected: Set<number>;
+export const ImapListPane = memo(function ImapListPane({ imap, accs, role, openUid, selected, disp, onRowClick, onSelectAll, onClear, onBulk, rowMenu, menuButton, rowActs, rowSwipe, rowDrag, onPullRefresh, saveSearch, notice }: {
+  imap: ImapView;
+  /** Adresy wszystkich kont (do oznaczeń na wspólnej liście). */
+  accs: string[]; role: string; openUid: number | null; selected: Set<number>;
   /** Zmienia się po zmianie sposobu pokazywania tekstu (tryb biurowy). */
   disp: number;
   onRowClick: (e: React.MouseEvent, r: ImapRow) => void; onSelectAll: () => void; onClear: () => void; onBulk: (action: string) => void;
@@ -331,9 +494,9 @@ export const ImapListPane = memo(function ImapListPane({ imap, role, openUid, se
       {pull.indicator}
       <header className="list-head">
         {menuButton}
-        <h2>{label}{imap.account && <span className="head-acc"><span className="head-sep"> · </span>{imap.account}</span>}</h2>
+        <h2>{label}{imap.account && <span className="head-acc"><span className="head-sep"> · </span>{imap.account === ALL ? "wszystkie konta" : imap.account}</span>}</h2>
         {imap.term && saveSearch}
-        <ReceiveButton busy={imap.loading} onClick={imap.refresh} />
+        <ReceiveButton busy={imap.loading} onClick={() => imap.refresh()} />
         <button className="icon-btn" title="Opcje listy" aria-label="Opcje listy" aria-haspopup="menu" onClick={(e) => {
           const r = clientRect(e.currentTarget);
           cm.show(r.right - 260, r.bottom + 4, [
@@ -378,7 +541,7 @@ export const ImapListPane = memo(function ImapListPane({ imap, role, openUid, se
             const unread = head && !expanded ? g.rows.some((x) => x.unread) : r.unread;
             return (
               <ImapRowItem key={r.uid} r={r} unread={unread} active={r.uid === openUid} picked={selected.has(r.uid)} head={head} extra={head ? extra : 0}
-                expanded={expanded} level={levels[imapPrioKey(imap.account ?? "", imap.folder, r.uid)] ?? 0} group={g.key} role={role} disp={disp}
+                expanded={expanded} level={levels[imapPrioKey(imap.account ?? "", imap.folder, r.uid)] ?? 0} group={g.key} tag={r.acc ? accLabel(r.acc, accs) : ""} role={role} disp={disp}
                 acts={rowActs} swipe={rowSwipe} drag={rowDrag} onRowClick={onRowClick} onToggle={own.toggle} bind={own.bind} />
             );
           });
@@ -387,250 +550,5 @@ export const ImapListPane = memo(function ImapListPane({ imap, role, openUid, se
       {imap.next !== null && <button className="more" disabled={imap.loading} onClick={imap.more}>{imap.loading ? "Wczytywanie…" : "Wczytaj więcej"}</button>}
       {cm.menu}
     </section>
-  );
-});
-
-interface ReaderProps {
-  /** Zmienia się po zmianie sposobu pokazywania tekstu (tryb biurowy). */
-  disp: number;
-  /** Informacja nad wiadomością (np. o niedokończonym szkicu). */
-  notice?: React.ReactNode;
-  /** Opcje nadawcy (blokada, zaufanie). */
-  onSender?: (email: string) => void;
-  /** Szukaj wszystkich wiadomości od adresu (karta kontaktu). */
-  onSearchFrom?: (email: string) => void;
-  /** Pozostałe wiadomości tej rozmowy w folderze (od najnowszej) i otwieranie jednej z nich. */
-  thread?: ImapRow[];
-  onOpenUid?: (uid: number) => void;
-  /** Szybka odpowiedź spod wiadomości (tekst, czy wszystkim, czy wysłać od razu). */
-  onQuickReply?: (m: ImapMsg, text: string, all: boolean, send: boolean) => void;
-  /** Przycisk „Wróć do listy” w wąskim układzie okna. */
-  /** Powrót do listy, gdy lista i wiadomość nie mieszczą się obok siebie. */
-  onBack?: () => void;
-  account: string;
-  folder: string;
-  /** Rola folderu: inbox / sent / trash / spam / drafts / archive / other. */
-  role: string;
-  uid: number | null;
-  onCompose: (kind: "reply" | "replyAll" | "forward", msg: ImapMsg) => void;
-  /** „Do kalendarza”: temat i treść wiadomości. */
-  onCalendar?: (subject: string, text: string) => void;
-  /** Czy skróty klawiszowe otwartej wiadomości są włączone (wyłączone, gdy na liście są zaznaczone wiadomości). */
-  keys?: boolean;
-  /** Po przeniesieniu wiadomości do innego folderu (kosz, spam, archiwum, skrzynka) – do komunikatu „Cofnij”. */
-  onMoved?: (info: { action: string; folder: string; uid: number; out: ImapActOut }) => void;
-  /** Otwarcie wersji roboczej do dalszej edycji. */
-  onEditDraft?: (msg: ImapMsg) => void;
-  /** Polecenie z menu prawego przycisku do wykonania, gdy wiadomość się wczyta (odpowiedz, przekaż dalej). */
-  pending?: { uid: number; cmd: "reply" | "replyAll" | "forward" } | null;
-  onPendingDone?: () => void;
-  /** Wywoływane po zmianie wiadomości (przeczytana, gwiazdka, usunięta…). */
-  onChanged: (uid: number, patch: Partial<ImapRow> | "removed") => void;
-  /** Nowa wiadomość z tego konta (np. wypisanie z listy przez e-mail). */
-  onMail?: (to: string, subject: string, body: string) => void;
-  /** Po „Spam i zablokuj nadawcę”: liczba przeniesionych wiadomości. */
-  onSenderSpam?: (moved: number) => void;
-}
-
-export const ImapReader = memo(function ImapReader({ notice, onSender, account, folder, role, uid, onChanged, onCompose, onCalendar, onMoved, onEditDraft, pending, onPendingDone, onMail, onSenderSpam, keys = true, onBack, onQuickReply, thread, onOpenUid, onSearchFrom }: ReaderProps) {
-  const [msg, setMsg] = useState<ImapMsg | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-  const [note, setNote] = useState<string | null>(null);
-  const [sheet, setSheet] = useState(false);
-  useEffect(() => { setNote(null); setSheet(false); toggleViewTools(false); }, [uid]);
-  const [loading, setLoading] = useState(false);
-  useEffect(() => {
-    if (pending && msg && msg.uid === pending.uid) { onCompose(pending.cmd, msg); onPendingDone?.(); }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pending, msg]);
-  const changed = useRef(onChanged);
-  changed.current = onChanged;
-  const onMovedRef = useRef(onMoved);
-  onMovedRef.current = onMoved;
-
-  useEffect(() => {
-    setMsg(null); setErr(null);
-    if (uid === null) return;
-    let live = true;
-    setLoading(true);
-    api.imapGet(account, folder, uid).then((m) => {
-      if (!live) return;
-      setMsg(m); changed.current(uid, { unread: false });
-    }).catch((e) => { if (live) setErr(errText(e)); }).finally(() => { if (live) setLoading(false); });
-    return () => { live = false; };
-  }, [account, folder, uid]);
-
-  const act = async (action: string) => {
-    if (!msg) return;
-    setErr(null);
-    try {
-      const out = await api.imapAct(account, folder, msg.uid, action);
-      if (action === "spam" || (action === "inbox" && role === "spam")) {
-        trainImap(account, folder, [{ uid: msg.uid, subject: msg.subject, from: msg.from, text: msg.text }], action === "spam");
-      }
-      if (["trash", "spam", "archive", "inbox"].includes(action)) {
-        changed.current(msg.uid, "removed");
-        onMovedRef.current?.({ action, folder, uid: msg.uid, out });
-        setMsg(null);
-        return;
-      }
-      const patch: Partial<ImapRow> = {};
-      if (action === "read") patch.unread = false;
-      if (action === "unread") patch.unread = true;
-      if (action === "star") patch.starred = true;
-      if (action === "unstar") patch.starred = false;
-      setMsg({ ...msg, unread: patch.unread ?? msg.unread, starred: patch.starred ?? msg.starred });
-      changed.current(msg.uid, patch);
-    } catch (e) { setErr(errText(e)); }
-  };
-
-  // Skróty klawiszowe dla otwartej wiadomości (działają tylko na tym koncie i tej wiadomości).
-  const keyRef = useRef<(e: KeyboardEvent) => void>(() => {});
-  keyRef.current = (e: KeyboardEvent) => {
-    if (!keys || !msg || isTypingTarget(e.target as HTMLElement | null) || document.querySelector(".modal-back")) return;
-    const cmd = commandFor(e);
-    if (!cmd) return;
-    const run = (f: () => void) => { e.preventDefault(); f(); };
-    switch (cmd) {
-      case "trash": run(() => void act(role === "trash" ? "inbox" : "trash")); break;
-      case "spam": run(() => void act(role === "spam" ? "inbox" : "spam")); break;
-      case "archive": if (role === "inbox") run(() => void act("archive")); break;
-      case "read": run(() => void act("read")); break;
-      case "unread": run(() => void act("unread")); break;
-      case "star": run(() => void act(msg.starred ? "unstar" : "star")); break;
-      case "reply": run(() => onCompose("reply", msg)); break;
-      case "replyAll": run(() => onCompose("replyAll", msg)); break;
-      case "forward": run(() => onCompose("forward", msg)); break;
-      case "prio0": case "prio1": case "prio2": case "prio3":
-        run(() => { prio.set(imapPrioKey(account, folder, msg.uid), Number(cmd.slice(4))).catch(() => setErr("Nie udało się zapisać flagi.")); }); break;
-    }
-  };
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => keyRef.current(e);
-    window.addEventListener("keydown", h);
-    return () => window.removeEventListener("keydown", h);
-  }, []);
-
-  // Wiadomość ocenioną jako bardzo podejrzana pokazujemy w trybie ścisłym, dopóki
-  // użytkownik nie uzna jej za bezpieczną.
-  const strict = !!msg && !msg.dismissed && msg.risk?.level === "high";
-  const markSafe = async (safe: boolean) => {
-    if (!msg?.safeKey) return;
-    try {
-      await api.setThreadSafe(msg.safeKey, safe);
-      setMsg({ ...msg, dismissed: safe });
-    } catch (e) { setErr(errText(e)); }
-  };
-
-  return (
-    <main className="reader" aria-label="Wiadomość">
-      {uid !== null && (
-        <ReaderBar onBack={onBack}>
-          {msg && (
-            <>
-              {role === "inbox" && <button title="Archiwizuj (e)" aria-label="Archiwizuj" onClick={() => void act("archive")}><ActIcon n="archive" /></button>}
-              {role === "trash"
-                ? <button title="Przywróć z kosza" aria-label="Przywróć z kosza" onClick={() => void act("inbox")}><ActIcon n="restore" /></button>
-                : <button title="Usuń – przenieś do kosza (Delete)" aria-label="Usuń" onClick={() => void act("trash")}><ActIcon n="trash" /></button>}
-              <button title="Oznacz jako nieprzeczytaną (Shift+U)" aria-label="Oznacz jako nieprzeczytaną i wróć" onClick={() => { void act("unread").then(onBack); }}><ActIcon n="unread" /></button>
-              {!onBack && <button title={msg.starred ? "Usuń gwiazdkę (s)" : "Dodaj gwiazdkę (s)"} aria-label={msg.starred ? "Usuń gwiazdkę" : "Dodaj gwiazdkę"} aria-pressed={msg.starred} onClick={() => void act(msg.starred ? "unstar" : "star")}><ActIcon n="star" filled={msg.starred} /></button>}
-              <button className="rd-more" title="Więcej akcji" aria-label="Więcej akcji" aria-haspopup="dialog" onClick={() => setSheet(true)}><ActIcon n="more" /></button>
-            </>
-          )}
-        </ReaderBar>
-      )}
-      {notice}
-      {msg?.offline && (
-        <div className="banner" role="status"><span>Ta wiadomość pochodzi z pamięci tego urządzenia – nie masz połączenia. Załączniki, akcje i wysyłanie wymagają sieci.</span></div>
-      )}
-      {err && <p className="error pad" role="alert">{err}</p>}
-      {note && <p className="hint pad" role="status">{note}</p>}
-      {loading && <div className="empty"><p>Wczytywanie wiadomości…</p></div>}
-      {!loading && !msg && !err && <EmptyState icon="open" title="Wybierz wiadomość" text="Kliknij wiadomość na liście, aby ją tu przeczytać." />}
-      {msg && (
-        <>
-          <header className="reader-head with-cmdbar">
-            <h2>{msg.subject || "(bez tematu)"}</h2>
-          </header>
-          <RiskBanner messages={[toView(msg)]} dismissed={!!msg.dismissed} onSafe={(safe) => void markSafe(safe)} />
-          {thread && thread.length > 1 && onOpenUid && (
-            <nav className="thr-strip" aria-label="Wiadomości tej rozmowy">
-              <span className="thr-label">Rozmowa ({thread.length}):</span>
-              {[...thread].reverse().map((t) => (
-                <button key={t.uid} className={"thr-item" + (t.uid === msg.uid ? " current" : "") + (t.unread ? " unread" : "")}
-                  aria-current={t.uid === msg.uid} disabled={t.uid === msg.uid} onClick={() => onOpenUid(t.uid)}
-                  title={`${t.from} – ${fmtFull(t.dateMs)}`}>
-                  <span className="thr-from">{senderName(t.from)}</span>
-                  <span className="thr-date">{fmtDate(t.dateMs)}</span>
-                </button>
-              ))}
-            </nav>
-          )}
-          <div className="thread">
-            <article className={"bubble received wide" + (!msg.dismissed && msg.risk && msg.risk.level !== "none" ? " risk-" + msg.risk.level : "")}>
-              <div className="bubble-head">
-                <ContactCard name={senderName(msg.from)} email={emailOf(msg.from)}
-                  onWrite={onMail ? (a) => onMail(a, "", "") : undefined} onSearch={onSearchFrom} />
-                <span className="mh-who">
-                  <span className="mh-line"><strong>{senderName(msg.from)}</strong>{emailOf(msg.from) && <span className="mh-addr">&lt;{emailOf(msg.from)}&gt;</span>}</span>
-                  {(msg.to || msg.cc) && <span className="mh-to">{msg.to && <>Do: {msg.to}</>}{msg.cc && <>{msg.to ? " · " : ""}DW: {msg.cc}</>}</span>}
-                </span>
-                <time>{fmtFull(msg.dateMs)}</time>
-              </div>
-              {role !== "sent" && role !== "drafts" && (
-                <MessageMeta m={toView(msg)} verifier={msg.verifier} loadSource={() => api.imapSource(account, folder, msg.uid)}
-                  onMail={(to, sub, b) => onMail?.(to, sub, b)} />
-              )}
-              <PgpMessage key={"pgp" + msg.uid} m={toView(msg)} atts={msg.attachments} strict={strict}
-                open={(pass) => api.pgpOpenImap(account, folder, msg.uid, pass)}
-                importKey={(a) => api.pgpImportImapAtt(account, folder, msg.uid, Number(a.id))}>
-                <MessageBody key={msg.uid} m={toView(msg)} strict={strict} />
-                <Attachments
-                  m={{ ...toView(msg), attachments: msg.attachments }}
-                  strict={strict}
-                  dl={(a) => api.imapDownload(account, folder, msg.uid, Number(a.id), a.name)}
-                  pv={(a) => api.imapPreview(account, folder, msg.uid, Number(a.id))}
-                  ics={(a) => api.imapIcs(account, folder, msg.uid, Number(a.id))}
-                  pdf={(a) => api.imapPreviewPdf(account, folder, msg.uid, Number(a.id))}
-                />
-              </PgpMessage>
-            </article>
-            {onQuickReply && !onBack && role !== "drafts" && role !== "sent" && (
-              <QuickReply key={msg.uid} to={senderName(msg.from)} canAll={Boolean(msg.cc.trim()) || msg.to.includes(",")}
-                onSend={(text, all, send) => onQuickReply(msg, text, all, send)} />
-            )}
-          </div>
-          {role === "drafts" && onEditDraft && (
-            <div className="rd-bottom"><button className="primary" onClick={() => onEditDraft(msg)}><ActIcon n="edit" /><span>Edytuj wersję roboczą</span></button></div>
-          )}
-          {role !== "drafts" && (
-            <ReplyBar onReply={() => onCompose("reply", msg)} onForward={() => onCompose("forward", msg)}
-              onAll={msg.cc.trim() || msg.to.includes(",") ? () => onCompose("replyAll", msg) : undefined} />
-          )}
-          {sheet && (
-            <Sheet title="Więcej akcji" onClose={() => setSheet(false)}>
-              <SheetGroup title="Oznacz">
-                <button aria-pressed={msg.starred} onClick={() => void act(msg.starred ? "unstar" : "star")}><ActIcon n="star" filled={msg.starred} /></button>
-                <PrioMenu itemKey={imapPrioKey(account, folder, msg.uid)} onError={(m) => setErr(m)} />
-                {role !== "sent" && role !== "drafts" && <MuteButton account={account} item={msg.subject} onToast={(t) => setNote(t)} />}
-              </SheetGroup>
-              <SheetGroup title="Przenieś">
-                {!["inbox", "trash", "spam"].includes(role) && <SheetAct icon="inbox" label="Do odebranych" onClick={() => void act("inbox")} />}
-                {role === "spam" ? <SheetAct icon="notspam" label="To nie spam" onClick={() => void act("inbox")} /> : <SheetAct icon="spam" label="Spam" onClick={() => void act("spam")} />}
-                {!["spam", "sent", "drafts"].includes(role) && (
-                  <span data-keep="" className="sheet-keep"><SenderSpamButton account={account} email={emailOf(msg.from)} onError={(m) => setErr(m)} onDone={(n) => onSenderSpam?.(n)} /></span>
-                )}
-              </SheetGroup>
-              <SheetGroup title="Inne">
-                {onCalendar && <SheetAct icon="calendar" label="Do kalendarza" onClick={() => onCalendar(msg.subject, msg.text || "")} />}
-                {onSender && !["sent", "drafts"].includes(role) && <SheetAct icon="user" label="Nadawca" onClick={() => onSender(emailOf(msg.from))} />}
-                {!IS_ANDROID && <SheetAct icon="print" label="Drukuj / PDF" onClick={() => void printReader()} />}
-                <SheetAct icon="gear" label="Widok i tekst" onClick={() => toggleViewTools()} />
-              </SheetGroup>
-            </Sheet>
-          )}
-        </>
-      )}
-    </main>
   );
 });

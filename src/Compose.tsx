@@ -399,6 +399,10 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
       {notices}
 
       <div className="fields">
+        {/* Przy kilku kontach widać, z którego wyjdzie odpowiedź (samo konto zależy od tego, gdzie przyszła wiadomość). */}
+        {senders && senders.length > 1 && init.mode !== "new" && (
+          <div className="f-from"><span>Od</span><b>{senders.find((x) => x.id === fromProp)?.label ?? fromProp.replace(/^imap:/, "")}</b></div>
+        )}
         {senders && senders.length > 1 && init.mode === "new" && (
           <label><span>Od</span>
             <select value={from} disabled={sending} onChange={(e) => { setFrom(e.target.value); markDirty(); }}>

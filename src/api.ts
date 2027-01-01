@@ -15,6 +15,12 @@ const cleanFolder = (f: ImapFolder): ImapFolder => ({ ...f, label: cleanDisplay(
 const cleanRow = (r: ImapRow): ImapRow => ({ ...r, from: cleanDisplay(r.from, 120), subject: cleanDisplay(r.subject, 200) });
 const cleanPage = (p: ImapPage): ImapPage => ({ ...p, rows: p.rows.map(cleanRow) });
 
+const cleanMsg = (m: ImapMsg): ImapMsg => ({
+  ...m, from: cleanDisplay(m.from, 200), to: cleanDisplay(m.to, 500), cc: cleanDisplay(m.cc, 500),
+  subject: cleanDisplay(m.subject, 300), text: keepEmoji(m.text), html: keepEmoji(m.html),
+  attachments: m.attachments.map((x) => ({ ...x, name: cleanDisplay(x.name, 150) })),
+});
+
 /** Zmiana w kalendarzu – telefon odświeża wtedy alarmy przypomnień. */
 const calChanged = <T,>(v: T): T => { window.dispatchEvent(new Event("rm-cal")); return v; };
 
@@ -67,6 +73,8 @@ export const api = {
   imapFolderCreate: async (account: string, name: string) => cleanFolder(await invoke<ImapFolder>("imap_folder_create", { account, name })),
   imapImport: (account: string, folder: string, dataBase64: string) => invoke<void>("imap_import", { account, folder, dataBase64 }),
   imapList: (account: string, folder: string, offset: number) => invoke<ImapPage>("imap_list", { account, folder, offset }).then(cleanPage),
+  /** Ostatnio widziana lista folderu z zaszyfrowanej bazy (tylko przy włączonym trybie offline). */
+  imapListCached: (account: string, folder: string) => invoke<ImapPage | null>("imap_list_cached", { account, folder }).then((p) => (p ? cleanPage(p) : null)),
   imapSearch: (account: string, folder: string, query: string) => invoke<ImapPage>("imap_search", { account, folder, query }).then(cleanPage),
   imapSearchAttachments: (account: string, folder: string, query: string) =>
     invoke<ImapPage>("imap_search_attachments", { account, folder, query }).then(cleanPage),
@@ -86,16 +94,19 @@ export const api = {
   startCachePut: (key: string, value: unknown) => invoke<void>("start_cache_put", { key, json: JSON.stringify(value) }),
   imapSend: (account: string, msg: OutgoingMessage) => invoke<{ warning: string | null }>("imap_send", { account, msg }),
   imapCounts: (account: string) => invoke<{ name: string; unseen: number }[]>("imap_counts", { account }),
-  imapGet: async (account: string, folder: string, uid: number) => {
-    const m = await invoke<ImapMsg>("imap_get", { account, folder, uid });
-    return {
-      ...m, from: cleanDisplay(m.from, 200), to: cleanDisplay(m.to, 500), cc: cleanDisplay(m.cc, 500),
-      subject: cleanDisplay(m.subject, 300), text: keepEmoji(m.text), html: keepEmoji(m.html),
-      attachments: m.attachments.map((x) => ({ ...x, name: cleanDisplay(x.name, 150) })),
-    } as ImapMsg;
+  imapGet: async (account: string, folder: string, uid: number) => cleanMsg(await invoke<ImapMsg>("imap_get", { account, folder, uid })),
+  /** Zapamiętana kopia wiadomości (od razu, bez serwera) albo null. Po pokazaniu trzeba ją potwierdzić przez `imapCheck`. */
+  imapGetCached: async (account: string, folder: string, uid: number, dateMs: number) => {
+    const m = await invoke<ImapMsg | null>("imap_get_cached", { account, folder, uid, dateMs });
+    return m ? cleanMsg(m) : null;
   },
+  imapCheck: (account: string, folder: string, uid: number, messageId: string) =>
+    invoke<{ same: boolean; starred: boolean }>("imap_check", { account, folder, uid, messageId }),
+  imapPrefetch: (account: string, folder: string, uid: number) => invoke<boolean>("imap_prefetch", { account, folder, uid }),
   imapAct: (account: string, folder: string, uid: number, action: string) => invoke<ImapActOut>("imap_act", { account, folder, uid, action }),
-  imapMove: (account: string, folder: string, uid: number, target: string) => invoke<ImapActOut>("imap_move", { account, folder, uid, target }),
+  /** Jedna akcja na wielu wiadomościach folderu, jednym poleceniem. */
+  imapActMany: (account: string, folder: string, uids: number[], action: string) => invoke<ImapActOut>("imap_act_many", { account, folder, uids, action }),
+  imapMove: (account: string, folder: string, uids: number[], target: string) => invoke<ImapActOut>("imap_move", { account, folder, uids, target }),
   imapSaveDraft: (account: string, msg: OutgoingMessage, oldUid: number | null) => invoke<number>("imap_save_draft", { account, msg, oldUid }),
   imapDeleteDraft: (account: string, uid: number) => invoke<void>("imap_delete_draft", { account, uid }),
   notifyStatus: () => invoke<NotifyStatus>("notify_status"),

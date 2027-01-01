@@ -475,6 +475,75 @@ pub fn resp_uid(text: &str, code: &str) -> Option<u32> {
     rest[..end].split_whitespace().last()?.parse().ok()
 }
 
+/// Zbiór numerów UID do jednego polecenia, np. `3:5,9`.
+pub fn uid_set(uids: &[u32]) -> String {
+    let mut v: Vec<u32> = uids.iter().copied().filter(|u| *u > 0).collect();
+    v.sort_unstable();
+    v.dedup();
+    let mut out: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < v.len() {
+        let mut j = i;
+        while j + 1 < v.len() && v[j + 1] == v[j] + 1 {
+            j += 1;
+        }
+        out.push(if i == j { v[i].to_string() } else { format!("{}:{}", v[i], v[j]) });
+        i = j + 1;
+    }
+    out.join(",")
+}
+
+/// Rozwija zbiór UID z odpowiedzi serwera. `None` przy błędnym albo podejrzanie dużym zbiorze.
+fn uid_list(set: &str) -> Option<Vec<u32>> {
+    let mut out = Vec::new();
+    for part in set.split(',') {
+        let (a, b) = part.split_once(':').unwrap_or((part, part));
+        let (a, b): (u32, u32) = (a.parse().ok()?, b.parse().ok()?);
+        let (lo, hi) = (a.min(b), a.max(b));
+        if (hi - lo) as usize + out.len() >= 5_000 {
+            return None;
+        }
+        out.extend(lo..=hi);
+    }
+    Some(out)
+}
+
+/// Pary (stary, nowy numer) z `[COPYUID <v> <src> <dst>]`. Puste, gdy serwer ich nie podał.
+pub fn copy_uids(text: &str) -> Vec<(u32, u32)> {
+    let parse = || {
+        let start = text.to_ascii_uppercase().find("[COPYUID ")?;
+        let rest = &text[start + 9..];
+        let mut w = rest[..rest.find(']')?].split_whitespace().skip(1);
+        let (src, dst) = (uid_list(w.next()?)?, uid_list(w.next()?)?);
+        (src.len() == dst.len()).then(|| src.into_iter().zip(dst).collect())
+    };
+    parse().unwrap_or_default()
+}
+
+/// Wartość UIDVALIDITY z odpowiedzi na SELECT. Jej zmiana oznacza, że serwer przenumerował wiadomości w folderze.
+pub fn uid_validity(head: &str) -> Option<u32> {
+    let pos = head.to_ascii_uppercase().find("[UIDVALIDITY ")?;
+    head[pos + 13..].chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok()
+}
+
+#[cfg(test)]
+mod uid_tests {
+    use super::*;
+
+    #[test]
+    fn sets_and_new_numbers() {
+        assert_eq!(uid_set(&[9, 4, 3, 5, 4, 0]), "3:5,9");
+        assert_eq!(uid_set(&[]), "");
+        assert_eq!(copy_uids("[COPYUID 7 3:5,9 11:14] Gotowe"), [(3, 11), (4, 12), (5, 13), (9, 14)]);
+        assert_eq!(copy_uids("[COPYUID 7 3 11] ok"), [(3, 11)]);
+        for bad in ["OK", "[COPYUID 7 1:4 2]", "[COPYUID 7 1:4000000000 1:4000000000]", "[COPYUID 7 a b]", "[COPYUID 7"] {
+            assert!(copy_uids(bad).is_empty(), "{bad}");
+        }
+        assert_eq!(uid_validity("* OK [UIDVALIDITY 1700000001] UIDs valid"), Some(1_700_000_001));
+        assert_eq!(uid_validity("* 5 EXISTS"), None);
+    }
+}
+
 /// Data w formacie RFC 2822 (czas UTC), np. `Mon, 09 Nov 2026 18:30:00 +0000`.
 pub fn rfc2822_date(secs: i64) -> String {
     let days = secs.div_euclid(86_400);
