@@ -30,7 +30,7 @@ rusqlite = { version = "0.32", features = ["bundled-sqlcipher-vendored-openssl"]
 
 # Tylko Linux (pęk kluczy systemu i D-Bus). Na Androidzie sekrety leżą w prywatnym katalogu aplikacji.
 [target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
+dbus-secret-service = { version = "4.1", features = ["crypto-rust"] }
 dbus = "0.9"
 
 # Wejście z Kotlina do sprawdzania poczty w tle (ta sama wersja co w tao/wry).

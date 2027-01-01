@@ -11,34 +11,89 @@ pub use linux_store::{delete, get, set};
 
 #[cfg(not(target_os = "android"))]
 mod linux_store {
-use keyring::Entry;
+use dbus_secret_service::{EncryptionType, Error, Item, SecretService};
+use std::collections::HashMap;
 
 const SERVICE: &str = "pl.rustmail.client";
 
-fn friendly(e: keyring::Error) -> String {
+fn friendly(e: Error) -> String {
     format!("Systemowy magazyn haseł (KDE Wallet / GNOME Keyring) jest niedostępny: {e}")
 }
 
-fn entry(key: &str) -> Result<Entry, String> {
-    Entry::new(SERVICE, key).map_err(friendly)
+/// Wpisy mają te same atrybuty co w wersjach do 1.18 (zapisywała je biblioteka `keyring`), dlatego hasła i klucz
+/// bazy zapisane wcześniej działają dalej. Nie zmieniaj ich: program przestałby znajdować swoje wpisy.
+fn attributes(key: &str) -> HashMap<&str, &str> {
+    HashMap::from([("target", "default"), ("service", SERVICE), ("username", key)])
+}
+
+/// Połączenie z magazynem; hasła idą przez szynę systemową zaszyfrowane kluczem sesji.
+fn connect() -> Result<SecretService, String> {
+    SecretService::connect(EncryptionType::Dh).map_err(friendly)
+}
+
+/// Jedyny wpis o danej nazwie, w razie potrzeby odblokowany (system pyta wtedy o hasło do magazynu).
+fn find<'a>(ss: &'a SecretService, key: &str) -> Result<Option<Item<'a>>, String> {
+    let hits = ss.search_items(attributes(key)).map_err(friendly)?;
+    let mut items: Vec<Item> = hits.unlocked.into_iter().chain(hits.locked).collect();
+    if items.len() > 1 {
+        return Err("W systemowym magazynie haseł jest kilka wpisów RustMail o tej samej nazwie.".to_string());
+    }
+    let Some(item) = items.pop() else { return Ok(None) };
+    item.ensure_unlocked().or_else(|_| item.unlock()).map_err(friendly)?;
+    Ok(Some(item))
 }
 
 pub fn set(key: &str, value: &str) -> Result<(), String> {
-    entry(key)?.set_password(value).map_err(friendly)
+    let ss = connect()?;
+    if let Some(item) = find(&ss, key)? {
+        return item.set_secret(value.as_bytes(), "text/plain").map_err(friendly);
+    }
+    let box_ = ss.get_default_collection().map_err(friendly)?;
+    box_.ensure_unlocked().or_else(|_| box_.unlock()).map_err(friendly)?;
+    let mut all = attributes(key);
+    all.insert("application", "rust-keyring");
+    box_.create_item(&format!("RustMail: {key}"), all, value.as_bytes(), true, "text/plain").map_err(friendly)?;
+    Ok(())
 }
 
 pub fn get(key: &str) -> Result<Option<String>, String> {
-    match entry(key)?.get_password() {
-        Ok(v) => Ok(Some(v)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(friendly(e)),
-    }
+    let ss = connect()?;
+    let Some(item) = find(&ss, key)? else { return Ok(None) };
+    let raw = item.get_secret().map_err(friendly)?;
+    String::from_utf8(raw).map(Some).map_err(|_| "Wpis w systemowym magazynie haseł jest uszkodzony.".to_string())
 }
 
 pub fn delete(key: &str) -> Result<(), String> {
-    match entry(key)?.delete_credential() {
-        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(friendly(e)),
+    let ss = connect()?;
+    match find(&ss, key)? {
+        Some(item) => item.delete().map_err(friendly),
+        None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Wymaga działającego magazynu haseł (np. gnome-keyring w osobnej sesji D-Bus) – patrz docs/TESTY_SERWER.md.
+    /// Wpis `stary` zakłada biblioteka `keyring` 3.6.3, a `nowy` jest potem przez nią odczytywany.
+    #[test]
+    #[ignore]
+    fn vault_keeps_entries_of_older_versions() {
+        if std::env::var_os("RUSTMAIL_TEST_OLD_VAULT").is_some() {
+            assert_eq!(get("stary").unwrap().as_deref(), Some("zażółć 1"));
+            set("stary", "zmienione ąę").unwrap();
+            assert_eq!(get("stary").unwrap().as_deref(), Some("zmienione ąę"));
+            set("nowy", "z nowej wersji ł").unwrap();
+        }
+        assert_eq!(get("proba").unwrap(), None);
+        for v in ["hasło", "", "{\"a\":1}"] {
+            set("proba", v).unwrap();
+            assert_eq!(get("proba").unwrap().as_deref(), Some(v));
+        }
+        delete("proba").unwrap();
+        delete("proba").unwrap();
+        assert_eq!(get("proba").unwrap(), None);
     }
 }
 }

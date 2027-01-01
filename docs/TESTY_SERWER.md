@@ -15,3 +15,11 @@ serwery na 127.0.0.1 (993, 143, 465, 587), na czas testów dopisuje nazwy `*.rmt
 Nazwa `poczta.rmtest.pl` celowo nie pasuje do certyfikatu – program ma odmówić takiego połączenia.
 
 Testowy urząd certyfikacji działa tylko w testach – program go nie zna.
+
+## Magazyn haseł (Linux)
+
+Test `vault_keeps_entries_of_older_versions` (`secrets.rs`) potrzebuje działającego magazynu, np. w osobnej sesji:
+
+```bash
+dbus-run-session -- bash -c 'echo -n x | gnome-keyring-daemon --unlock --components=secrets; cargo test vault_keeps -- --ignored'
+```
