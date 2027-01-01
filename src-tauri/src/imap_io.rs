@@ -183,6 +183,8 @@ struct Conn {
     used: std::time::SystemTime,
     /// UIDVALIDITY ostatnio wybranego folderu (0 = serwer nie podał).
     validity: u32,
+    /// Ostatnio wybrany folder.
+    folder: String,
 }
 
 /// Otwarte połączenia czekające na następne polecenie z okna. Nieużywane przez `POOL_KEEP` są zamykane.
@@ -203,6 +205,9 @@ fn pool_take(key: &str) -> Option<Conn> {
 fn pool_forget(key: &str) {
     if let Ok(mut v) = pool().lock() {
         v.retain(|c| c.key != key);
+    }
+    if let Ok(mut h) = heads().lock() {
+        h.retain(|(a, _), _| a != key);
     }
 }
 
@@ -242,6 +247,7 @@ impl Conn {
             dead: false,
             used: std::time::SystemTime::now(),
             validity: 0,
+            folder: String::new(),
         }
     }
 
@@ -458,6 +464,7 @@ impl Conn {
         let r = self.ok(&format!("SELECT {}", p::quote(folder)?)).await?;
         // EXISTS w odpowiedzi na SELECT to stan skrzynki, a nie nowa wiadomość.
         self.news = false;
+        self.folder = folder.to_string();
         self.validity = r.untagged.iter().find_map(|u| p::uid_validity(&u.head)).unwrap_or(0);
         Ok(r.untagged.iter().filter_map(|u| p::parse_exists(&u.head)).last().unwrap_or(0))
     }
@@ -1112,6 +1119,89 @@ pub async fn imap_start(store: State<'_, Store>, account: String) -> Result<Star
     Ok(s)
 }
 
+// ---------- Nagłówki, które już znamy ----------
+
+/// Nagłówki wiadomości jednego folderu z tej sesji (tylko w pamięci programu). Nadawca, temat i data wiadomości
+/// o danym numerze nigdy się nie zmieniają, dopóki serwer nie przenumeruje folderu (UIDVALIDITY), więc przy
+/// odświeżaniu wystarczy pytać o same oznaczenia (przeczytana, gwiazdka), a nagłówki pobierać tylko dla nowych.
+#[derive(Default)]
+struct Heads {
+    validity: u32,
+    rows: std::collections::BTreeMap<u32, Row>,
+}
+type HeadMap = std::collections::HashMap<(String, String), Heads>;
+const HEADS_PER_FOLDER: usize = 400;
+const HEADS_FOLDERS: usize = 30;
+
+fn heads() -> &'static std::sync::Mutex<HeadMap> {
+    static H: std::sync::OnceLock<std::sync::Mutex<HeadMap>> = std::sync::OnceLock::new();
+    H.get_or_init(Default::default)
+}
+
+fn heads_put(conn: &Conn, rows: &[Row]) {
+    if conn.key.is_empty() || conn.validity == 0 {
+        return;
+    }
+    let Ok(mut all) = heads().lock() else { return };
+    let key = (conn.key.clone(), conn.folder.clone());
+    if all.len() >= HEADS_FOLDERS && !all.contains_key(&key) {
+        all.clear();
+    }
+    let h = all.entry(key).or_default();
+    if h.validity != conn.validity {
+        *h = Heads { validity: conn.validity, ..Default::default() };
+    }
+    h.rows.extend(rows.iter().map(|r| (r.uid, r.clone())));
+    // Najstarsze numery wypadają pierwsze.
+    while h.rows.len() > HEADS_PER_FOLDER {
+        h.rows.pop_first();
+    }
+}
+
+/// Znane wiersze bieżącego folderu; `None`, gdy nic o nim nie wiadomo.
+fn heads_of(conn: &Conn) -> Option<std::collections::BTreeMap<u32, Row>> {
+    let all = heads().lock().ok()?;
+    let h = all.get(&(conn.key.clone(), conn.folder.clone()))?;
+    (conn.validity != 0 && h.validity == conn.validity && !h.rows.is_empty()).then(|| h.rows.clone())
+}
+
+/// Przeniesione wiadomości: ich kopie pod starymi numerami są już bezużyteczne.
+fn forget_moved(store: &Store, account: &str, folder: &str, uids: &[u32]) {
+    if let Ok(mut h) = heads().lock() {
+        if let Some(h) = h.get_mut(&(account.to_string(), folder.to_string())) {
+            h.rows.retain(|u, _| !uids.contains(u));
+        }
+    }
+    ram().lock().map(|mut r| r.retain(|m| m.account != account || m.folder != folder || !uids.contains(&m.uid))).ok();
+    let _ = store.mail_drop(account, folder, uids);
+}
+
+/// Wiersze pierwszej strony: oznaczenia zawsze świeże z serwera, nagłówki tylko dla nieznanych wiadomości.
+async fn refresh_rows(conn: &mut Conn, prefix: &str) -> Result<Vec<Row>, String> {
+    let Some(mut known) = heads_of(conn) else { return fetch_rows(conn, prefix).await };
+    let r = conn.ok(&format!("{prefix} (UID FLAGS)")).await?;
+    let mut now: Vec<(u32, bool, bool)> = Vec::new();
+    for info in r.untagged.iter().filter_map(|u| p::parse_fetch(&u.head)) {
+        let has = |f: &str| info.flags.iter().any(|x| x.eq_ignore_ascii_case(f));
+        if let (Some(uid), false) = (info.uid, has("\\Deleted")) {
+            now.push((uid, !has("\\Seen"), has("\\Flagged")));
+        }
+    }
+    let missing: Vec<u32> = now.iter().map(|x| x.0).filter(|u| !known.contains_key(u)).collect();
+    if !missing.is_empty() {
+        for row in fetch_rows(conn, &format!("UID FETCH {}", p::uid_set(&missing))).await? {
+            known.insert(row.uid, row);
+        }
+    }
+    let mut rows: Vec<Row> = now
+        .into_iter()
+        .filter_map(|(uid, unread, starred)| known.remove(&uid).map(|r| Row { unread, starred, ..r }))
+        .collect();
+    rows.sort_by(|a, b| b.uid.cmp(&a.uid));
+    heads_put(conn, &rows);
+    Ok(rows)
+}
+
 async fn fetch_rows(conn: &mut Conn, prefix: &str) -> Result<Vec<Row>, String> {
     let r = conn
         .ok(&format!("{prefix} (UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES)])"))
@@ -1143,6 +1233,7 @@ async fn fetch_rows(conn: &mut Conn, prefix: &str) -> Result<Vec<Row>, String> {
         });
     }
     rows.sort_by(|a, b| b.uid.cmp(&a.uid));
+    heads_put(conn, &rows);
     Ok(rows)
 }
 
@@ -1153,7 +1244,8 @@ async fn list_inner(conn: &mut Conn, folder: &str, offset: u32) -> Result<Page, 
     }
     let hi = total - offset;
     let lo = hi.saturating_sub(PAGE - 1).max(1);
-    let rows = fetch_rows(conn, &format!("FETCH {lo}:{hi}")).await?;
+    let set = format!("FETCH {lo}:{hi}");
+    let rows = if offset == 0 { refresh_rows(conn, &set).await? } else { fetch_rows(conn, &set).await? };
     let next = if lo > 1 { Some(offset + PAGE) } else { None };
     Ok(Page { rows, next, total, offline: false, validity: conn.validity })
 }
@@ -1192,6 +1284,35 @@ pub async fn harvest_account(account: &str, count: u32) -> Result<Vec<(String, (
     }
     conn.bye().await;
     Ok(out)
+}
+
+/// Trafienia znane bez pytania serwera: z listy tej sesji i – przy włączonym trybie offline – z zapisanych wiadomości.
+/// Pokazują się od razu; potem zastępują je pełne wyniki z serwera. Warunki typu `od:` i cudzysłów zna tylko serwer.
+#[tauri::command]
+pub async fn imap_search_cached(store: State<'_, Store>, account: String, folder: String, query: String) -> Result<Vec<Row>, String> {
+    let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_string).collect();
+    if words.is_empty() || words.len() > 12 || query.contains([':', '"']) {
+        return Ok(Vec::new());
+    }
+    let hit = |r: &Row| {
+        let t = format!("{} {}", r.subject, r.from).to_lowercase();
+        words.iter().all(|w| t.contains(w.as_str()))
+    };
+    let mut found: std::collections::BTreeMap<u32, Row> = Default::default();
+    if store.enabled() {
+        let saved = store.mail_search(&account, &folder, &query)?;
+        found.extend(saved.iter().filter_map(|j| serde_json::from_str::<Row>(j).ok()).map(|r| (r.uid, r)));
+        let page = store.off_get(&account, &folder).and_then(|j| serde_json::from_str::<Page>(&j).ok()).unwrap_or_default();
+        found.extend(page.rows.into_iter().filter(|r| hit(r)).map(|r| (r.uid, r)));
+    }
+    // Lista z tej sesji ma najświeższe oznaczenia, więc jest na końcu.
+    if let Some(h) = heads().lock().ok().as_ref().and_then(|h| h.get(&(account, folder))) {
+        found.extend(h.rows.values().filter(|r| hit(r)).map(|r| (r.uid, r.clone())));
+    }
+    let mut rows: Vec<Row> = found.into_values().collect();
+    rows.sort_by(|a, b| b.date_ms.cmp(&a.date_ms));
+    rows.truncate(50);
+    Ok(rows)
 }
 
 #[tauri::command]
@@ -2046,18 +2167,21 @@ fn build_msg(creds: &Creds, uid: u32, f: Fetched) -> Result<Msg, String> {
 
 /// Jedna akcja na jednej wiadomości (powiadomienia, odkładanie).
 #[tauri::command]
-pub async fn imap_act(account: String, folder: String, uid: u32, action: String) -> Result<ActOut, String> {
-    imap_act_many(account, folder, vec![uid], action).await
+pub async fn imap_act(store: State<'_, Store>, account: String, folder: String, uid: u32, action: String) -> Result<ActOut, String> {
+    imap_act_many(store, account, folder, vec![uid], action).await
 }
 
 /// Ta sama akcja na wielu wiadomościach: kilka poleceń dla całości zamiast kilku dla każdej wiadomości.
 #[tauri::command]
-pub async fn imap_act_many(account: String, folder: String, uids: Vec<u32>, action: String) -> Result<ActOut, String> {
+pub async fn imap_act_many(store: State<'_, Store>, account: String, folder: String, uids: Vec<u32>, action: String) -> Result<ActOut, String> {
     check_uids(&uids)?;
     let creds = load(&account)?;
     let mut conn = open(&creds).await?;
     let res = act_inner(&mut conn, &folder, &uids, &action).await;
     conn.bye().await;
+    if matches!(&res, Ok(o) if o.folder.is_some()) {
+        forget_moved(&store, &account, &folder, &uids);
+    }
     res
 }
 
@@ -2101,13 +2225,15 @@ async fn move_msgs(conn: &mut Conn, folder: &str, uids: &[u32], target: &str) ->
 
 /// Przenosi wiadomości do wskazanego folderu (przeciąganie, cofnięcie usunięcia).
 #[tauri::command]
-pub async fn imap_move(account: String, folder: String, uids: Vec<u32>, target: String) -> Result<ActOut, String> {
+pub async fn imap_move(store: State<'_, Store>, account: String, folder: String, uids: Vec<u32>, target: String) -> Result<ActOut, String> {
     check_uids(&uids)?;
     let creds = load(&account)?;
     let mut conn = open(&creds).await?;
     let res = move_msgs(&mut conn, &folder, &uids, &target).await;
     conn.bye().await;
-    Ok(ActOut { uids: res?, folder: Some(target) })
+    let out = ActOut { uids: res?, folder: Some(target) };
+    forget_moved(&store, &account, &folder, &uids);
+    Ok(out)
 }
 
 async fn act_inner(conn: &mut Conn, folder: &str, uids: &[u32], action: &str) -> Result<ActOut, String> {
@@ -3408,6 +3534,50 @@ mod live_tests {
         act_inner(&mut conn, &f.name, &uids, "trash").await.unwrap();
         assert!(list_inner(&mut conn, &f.name, 0).await.unwrap().rows.is_empty());
         conn.ok(&format!("DELETE {}", p::quote(&f.name).unwrap())).await.unwrap();
+    }
+
+    /// Odświeżanie listy pyta o same oznaczenia, a wynik jest taki sam jak przy pobraniu wszystkiego od nowa.
+    #[tokio::test]
+    #[ignore]
+    async fn refreshing_asks_only_for_what_changed() {
+        let c = Creds { email: "lekkie@rmtest.pl".into(), net: Settings { user: "jan@rmtest.pl".into(), ..creds("", "", Sec::Tls).net }, password: "tajne".into() };
+        let mut a = open(&c).await.unwrap();
+        let mut plain = connect(&creds("", "tajne", Sec::Tls)).await.unwrap();
+        let _ = a.cmd("DELETE Lekkie").await;
+        a.ok("CREATE Lekkie").await.unwrap();
+        let mail = |i: u32| format!("From: Anna <a{i}@x.pl>\r\nSubject: Temat {i}\r\nDate: Fri, 01 Jan 2027 10:00:{i:02} +0100\r\nMessage-ID: <l{i}@x.pl>\r\n\r\nTreść").into_bytes();
+        for i in 0..30 {
+            append_msg(&mut a, "Lekkie", "", None, &mail(i)).await.unwrap();
+        }
+        let same = |x: &Page, y: &Page| serde_json::to_string(x).unwrap() == serde_json::to_string(y).unwrap();
+        let first = list_inner(&mut a, "Lekkie", 0).await.unwrap();
+        assert_eq!((first.rows.len(), first.rows[0].subject.as_str()), (PAGE as usize, "Temat 29"));
+        // Bez zmian: w odpowiedzi nie ma żadnych nagłówków.
+        let r = a.ok("FETCH 6:30 (UID FLAGS)").await.unwrap();
+        assert!(r.untagged.iter().all(|u| u.lits.is_empty()) && heads_of(&a).unwrap().len() == PAGE as usize);
+        // Zmiany z innego programu: nowa wiadomość, przeczytana, oznaczona i usunięta.
+        append_msg(&mut plain, "Lekkie", "", None, &mail(30)).await.unwrap();
+        act_inner(&mut plain, "Lekkie", &[first.rows[1].uid], "read").await.unwrap();
+        act_inner(&mut plain, "Lekkie", &[first.rows[2].uid], "star").await.unwrap();
+        act_inner(&mut plain, "Lekkie", &[first.rows[3].uid], "trash").await.unwrap();
+        let (light, whole) = (list_inner(&mut a, "Lekkie", 0).await.unwrap(), list_inner(&mut plain, "Lekkie", 0).await.unwrap());
+        assert!(same(&light, &whole));
+        assert!(light.rows[0].subject == "Temat 30" && !light.rows[2].unread && light.rows[3].starred);
+        // Folder założony od nowa ma te same numery, ale inne wiadomości.
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        // Serwer rozłącza programy, które mają otwarty usuwany folder.
+        a.select("INBOX").await.unwrap();
+        plain.select("INBOX").await.unwrap();
+        plain.ok("DELETE Lekkie").await.unwrap();
+        plain.ok("CREATE Lekkie").await.unwrap();
+        append_msg(&mut plain, "Lekkie", "", None, &mail(55)).await.unwrap();
+        let (light, whole) = (list_inner(&mut a, "Lekkie", 0).await.unwrap(), list_inner(&mut plain, "Lekkie", 0).await.unwrap());
+        assert!(same(&light, &whole) && light.rows[0].subject == "Temat 55");
+        a.select("INBOX").await.unwrap();
+        a.ok("DELETE Lekkie").await.unwrap();
+        a.bye().await;
+        pool_forget(&c.email);
+        assert!(heads().lock().unwrap().keys().all(|k| k.0 != c.email));
     }
 
     #[tokio::test]

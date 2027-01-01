@@ -2,15 +2,16 @@
 
 Zwykłe `cargo test` nie łączy się z siecią. Testy z modułu `live_tests` (`imap_io.rs`) sprawdzają logowanie SSL/TLS i STARTTLS,
 wykrywanie serwerów, pobieranie bez załączników (porównane z całą wiadomością), ponowne użycie połączenia i wysyłanie.
-Potrzebują lokalnego serwera IMAP (np. Dovecot) i SMTP:
+Przy każdej zmianie części w Ruście uruchamia je GitHub Actions („Testy z serwerem poczty”).
 
-- nazwy `imap.rmtest.pl`, `smtp.rmtest.pl`, `mail.rmtest.pl` i `poczta.rmtest.pl` w `/etc/hosts` wskazujące na 127.0.0.1,
-- certyfikat na trzy pierwsze (bez `poczta.`) wystawiony przez własny urząd,
-- porty 993, 143 (STARTTLS), 465 i 587 (STARTTLS),
-- użytkownicy `jan@rmtest.pl` / `tajne` oraz `janek` / `żółć 1`, foldery Wysłane, Spam, Kosz, Archiwum z oznaczeniami specjalnymi.
+Na własnym komputerze (potrzebne: `dovecot-imapd` 2.3, `openssl`, `python3`, `sudo`):
 
 ```bash
-RUSTMAIL_TEST_CA=ca.der RUSTMAIL_TEST_MAILS=katalog-z-plikami-eml cargo test live_tests -- --ignored --test-threads=1
+scripts/live-tests/run.sh
 ```
+
+Skrypt tworzy w katalogu tymczasowym własny urząd certyfikacji, użytkowników, foldery i wiadomości próbne, uruchamia
+serwery na 127.0.0.1 (993, 143, 465, 587), na czas testów dopisuje nazwy `*.rmtest.pl` do `/etc/hosts`, a na końcu sprząta.
+Nazwa `poczta.rmtest.pl` celowo nie pasuje do certyfikatu – program ma odmówić takiego połączenia.
 
 Testowy urząd certyfikacji działa tylko w testach – program go nie zna.

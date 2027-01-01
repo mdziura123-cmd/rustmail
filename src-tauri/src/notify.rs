@@ -182,9 +182,9 @@ pub fn send_click(app: &tauri::AppHandle, title: &str, body: &str, target: Strin
 
 /// Wykonuje akcję z powiadomienia (w tle, bez pokazywania okna) i prosi interfejs o odświeżenie listy.
 fn run_quick(app: tauri::AppHandle, q: Quick, action: String) {
-    use tauri::Emitter;
+    use tauri::{Emitter, Manager};
     tauri::async_runtime::spawn(async move {
-        let res = crate::imap_io::imap_act(q.account, q.folder, q.uid, action).await;
+        let res = crate::imap_io::imap_act(app.state(), q.account, q.folder, q.uid, action).await;
         if let Err(e) = res {
             let _ = send("Nie udało się wykonać akcji", &e);
         }

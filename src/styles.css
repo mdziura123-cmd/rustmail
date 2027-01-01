@@ -1097,3 +1097,5 @@ html:not(.is-android) .settings-modal .set-search { height: 38px; border-radius:
 .f-from > span { flex: none; width: 44px; }
 .f-from > b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--ink); }
 .is-android .f-from { padding: 0 8px 0 16px; } .is-android .f-from > span { width: 46px; }
+/* Widać już trafienia z tego urządzenia, a serwer jeszcze szuka. */
+.searching { margin: 0; padding: 7px 18px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: var(--fs-sm); }

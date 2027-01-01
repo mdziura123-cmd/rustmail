@@ -76,6 +76,9 @@ export const api = {
   /** Ostatnio widziana lista folderu z zaszyfrowanej bazy (tylko przy włączonym trybie offline). */
   imapListCached: (account: string, folder: string) => invoke<ImapPage | null>("imap_list_cached", { account, folder }).then((p) => (p ? cleanPage(p) : null)),
   imapSearch: (account: string, folder: string, query: string) => invoke<ImapPage>("imap_search", { account, folder, query }).then(cleanPage),
+  /** Trafienia znane bez serwera (od razu); pełne wyniki daje `imapSearch`. */
+  imapSearchCached: (account: string, folder: string, query: string) =>
+    invoke<ImapRow[]>("imap_search_cached", { account, folder, query }).then((rows) => cleanPage({ rows, next: null, total: rows.length }).rows),
   imapSearchAttachments: (account: string, folder: string, query: string) =>
     invoke<ImapPage>("imap_search_attachments", { account, folder, query }).then(cleanPage),
   /** Foldery, skrzynka odbiorcza i liczniki w jednym połączeniu – pierwszy ekran po uruchomieniu. */

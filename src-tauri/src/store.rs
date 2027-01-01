@@ -451,6 +451,17 @@ impl Store {
         .flatten()
     }
 
+    /// Usuwa kopie wiadomości, których nie ma już w tym folderze.
+    pub fn mail_drop(&self, account: &str, folder: &str, uids: &[u32]) -> Result<(), String> {
+        self.with(|c| {
+            let mut st = c.prepare("DELETE FROM mails WHERE account = ?1 AND folder = ?2 AND uid = ?3")?;
+            for u in uids {
+                st.execute(params![account, folder, *u as i64])?;
+            }
+            Ok(())
+        })
+    }
+
     /// Usuwa kopie wiadomości folderu, w którym serwer przenumerował wiadomości.
     pub fn mail_purge_folder(&self, account: &str, folder: &str) -> Result<(), String> {
         self.with(|c| c.execute("DELETE FROM mails WHERE account = ?1 AND folder = ?2", [account, folder]).map(|_| ()))

@@ -306,15 +306,31 @@ export function useImapView(account: string | null, accs: string[]) {
     flagRef.current = flag;
     setUnreadView(unreadTab);
     const my = ++seq.current;
+    const again = q.trim() === term;
     setTerm(q.trim()); setLoading(true); setErr(null);
+    const fits = (l: ImapRow[]) => {
+      const lv = (r: ImapRow) => prio.get(imapPrioKey(account, inFolder, r.uid));
+      return sortSearchResults(l.filter((r) => flagMatches(lv(r), flag) && !moving.current.has(imapPrioKey(account, inFolder, r.uid))), (r) => r.dateMs, lv);
+    };
+    // Trafienia znane na tym urządzeniu widać od razu, a pełne wyniki z serwera zastępują je po chwili.
+    let answered = false;
+    if (!again && !unreadTab) void (async () => {
+      const places = shared ? parts.current.filter((p) => p.folder) : [{ account, folder: inFolder }];
+      const got = (await Promise.all(places.map(async (p) => {
+        const l = await api.imapSearchCached(p.account, p.folder, q.trim()).catch(() => []);
+        return shared ? toShared(p.account, p.folder, l) : l;
+      }))).flat();
+      if (got.length === 0) return;
+      await prio.ensure(got.map((r) => imapPrioKey(account, inFolder, r.uid)));
+      if (my === seq.current && !answered) { setRows(fits(got)); setNext(null); }
+    })();
     try {
       const p = shared ? await findShared(q.trim()) : { ...(await find(account, inFolder, q.trim())), warn: "" };
       if (my !== seq.current) return;
       await prio.ensure(p.rows.map((r) => imapPrioKey(account, inFolder, r.uid)));
       if (my !== seq.current) return;
-      const lv = (r: ImapRow) => prio.get(imapPrioKey(account, inFolder, r.uid));
-      const vis = p.rows.filter((r) => flagMatches(lv(r), flag) && !moving.current.has(imapPrioKey(account, inFolder, r.uid)));
-      setRows(sortSearchResults(vis, (r) => r.dateMs, lv)); setNext(null); setOffline(Boolean(p.offline));
+      answered = true;
+      setRows(fits(p.rows)); setNext(null); setOffline(Boolean(p.offline));
       if (p.warn) setErr(p.warn);
     } catch (e) { if (my === seq.current) setErr(errText(e)); }
     finally { if (my === seq.current) setLoading(false); }
@@ -485,6 +501,26 @@ export const ImapListPane = memo(function ImapListPane({ imap, accs, role, openU
   const [threaded, setThreaded] = useState(getThreadView);
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const groups = useMemo(() => (threaded ? groupRows(imap.rows) : imap.rows.map((r) => ({ key: "uid:" + r.uid, rows: [r] }))), [threaded, imap.rows]);
+  // Starsze wiadomości doczytują się same, gdy przewijanie zbliża się do końca listy. Jedno doczytanie na raz; następne
+  // dopiero, gdy lista urosła – dlatego błąd serwera albo pusta strona nie zapętli pobierania (zostaje przycisk).
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const count = imap.rows.length;
+  const canMore = imap.next !== null && !imap.loading && !imap.err && !imap.offline;
+  const tried = useRef(false);
+  const where = `${imap.account}\n${imap.folder}`;
+  const loadMore = imap.more;
+  useEffect(() => { tried.current = false; }, [count, where]);
+  useEffect(() => {
+    const el = moreRef.current;
+    if (!el || !canMore || typeof IntersectionObserver === "undefined") return;
+    const o = new IntersectionObserver((e) => {
+      if (tried.current || !e.some((x) => x.isIntersecting)) return;
+      tried.current = true;
+      loadMore();
+    }, { root: el.closest(".list"), rootMargin: "0px 0px 500px 0px" });
+    o.observe(el);
+    return () => o.disconnect();
+  }, [canMore, count, where, loadMore]);
   const own = useStable({
     toggle: (k: string) => setOpen((prev) => { const n = new Set(prev); if (n.has(k)) n.delete(k); else n.add(k); return n; }),
     bind: (r: ImapRow) => cm.bind(() => rowMenu(r)),
@@ -515,6 +551,7 @@ export const ImapListPane = memo(function ImapListPane({ imap, accs, role, openU
           {imap.term ? " Wyszukiwanie obejmuje tylko wiadomości, które były już otwierane." : ""}
         </p>
       )}
+      {imap.term && imap.loading && !imap.unreadView && imap.rows.length > 0 && <p className="searching" role="status">Szukam dalej na serwerze…</p>}
       {selected.size > 0 && (
         <PickBar count={selected.size} onClear={onClear} onMore={(e) => {
           const r = clientRect(e.currentTarget);
@@ -547,7 +584,7 @@ export const ImapListPane = memo(function ImapListPane({ imap, accs, role, openU
           });
         })}
       </ul>
-      {imap.next !== null && <button className="more" disabled={imap.loading} onClick={imap.more}>{imap.loading ? "Wczytywanie…" : "Wczytaj więcej"}</button>}
+      {imap.next !== null && <button ref={moreRef} className="more" disabled={imap.loading} onClick={imap.more}>{imap.loading ? "Wczytywanie…" : "Wczytaj więcej"}</button>}
       {cm.menu}
     </section>
   );

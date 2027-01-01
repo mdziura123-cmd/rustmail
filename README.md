@@ -53,6 +53,9 @@ załączników) i ostatnio pokazane listy folderów.
   Gdy serwer przenumeruje folder (UIDVALIDITY), kopie tego folderu są usuwane.
 - **Przenoszenie i usuwanie** zmienia listę od razu; po błędzie serwera wiadomości wracają z komunikatem. Wiele wiadomości to jedna paczka
   poleceń (najwięcej 1000 naraz).
+- **Wyszukiwanie** (od 1.18.0) od razu pokazuje trafienia znane na tym urządzeniu, a potem zastępują je pełne wyniki z serwera.
+- **Odświeżanie listy** (od 1.18.0) pyta o same oznaczenia wiadomości; nagłówki pobiera tylko dla nowych. Starsze wiadomości doczytują się
+  same przy przewijaniu.
 - **Pobieranie z wyprzedzeniem:** następna wiadomość z listy, bez dużych załączników i bez oznaczania jako przeczytana. Na telefonie tylko
   w sieci bez limitu danych. Wyłącznik: Ustawienia → Poczta.
 
