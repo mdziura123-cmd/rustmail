@@ -1,5 +1,6 @@
 """Wiadomości próbne do testów z prawdziwym serwerem (docs/TESTY_SERWER.md). Użycie: mails.py KATALOG"""
 import os, random, sys
+from email.header import Header
 from email.message import EmailMessage
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -13,7 +14,7 @@ big=lambda n:random.randbytes(n)
 i=0
 def w(m):
     global i
-    for k,v in (('From','Ala <ala@x.pl>'),('To','jan@rmtest.pl'),('Subject','Zażółć %d'%i),('Date','Fri, 01 Jan 2027 10:00:00 +0100'),('Message-ID','<m%d@x.pl>'%i)): m[k]=v
+    for k,v in (('From','Ala <ala@x.pl>'),('To','jan@rmtest.pl'),('Subject',Header('Zażółć','utf-8').encode()+' %d'%i),('Date','Fri, 01 Jan 2027 10:00:00 +0100'),('Message-ID','<m%d@x.pl>'%i)): m[k]=v
     open(D+'%02d.eml'%i,'wb').write(m.as_bytes(policy=SMTP)); i+=1
 def em(): 
     m=EmailMessage(policy=SMTP); m.set_content('Cześć, zażółć gęślą jaźń\n'*5); return m
