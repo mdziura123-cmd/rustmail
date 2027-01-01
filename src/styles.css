@@ -1074,3 +1074,17 @@ html:not(.is-android) .settings-modal .set-search { height: 38px; border-radius:
 }
 /* Wiersze listy poza ekranem nie są układane ani rysowane (płynniejsze przewijanie długich list). */
 .phone .list > ul > li { content-visibility: auto; contain-intrinsic-size: auto 68px; }
+
+/* ---------- Nieprzeczytane wiadomości ---------- */
+/* Pasek z lewej, delikatne tło, większa kropka i data w kolorze motywu; przeczytane są spokojniejsze.
+   Tło to osobna warstwa z przezroczystością, bo starsze silniki nie znają color-mix(). */
+.list .row { position: relative; }
+.list .row.unread::after { content: ""; position: absolute; inset: 0; background: var(--accent); opacity: .1; pointer-events: none; }
+.list .row.unread .who::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 4px; border-radius: 0 4px 4px 0; background: var(--accent); }
+.list .row.unread .who, .list .row.unread .subj { color: var(--ink); font-weight: 700; }
+.list .row.unread .when { color: var(--accent); font-weight: 700; }
+.list .row:not(.unread) .who { font-weight: 500; }
+.list .row:not(.unread) .subj { color: var(--muted); font-weight: 400; }
+.list .udot { width: 10px; height: 10px; }
+.list li.picked .row.unread::after { opacity: 0; }
+:root[data-theme="energy"] .list .row.unread::after { opacity: 0; }
