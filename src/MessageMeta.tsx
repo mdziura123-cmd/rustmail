@@ -6,16 +6,16 @@ import { ModalHead } from "./ModalHead";
 
 interface Props {
   m: MessageView;
-  /** Wczytanie źródła tej wiadomości (Gmail albo IMAP). */
+  /** Wczytanie źródła tej wiadomości z serwera. */
   loadSource: () => Promise<MailSource>;
   /** Wypisanie przez e-mail: otwiera nową wiadomość (nic nie wysyła się samo). */
   onMail: (to: string, subject: string, body: string) => void;
-  /** Kto weryfikował nadawcę: Gmail (DMARC) albo Poczta WP (podpis DKIM). */
-  verifier?: "gmail" | "wp";
+  /** Kto weryfikował nadawcę: serwery Google (DMARC) albo Poczta WP (podpis DKIM). */
+  verifier?: string;
 }
 
 /** Pasek pod nagłówkiem wiadomości: weryfikacja nadawcy, „nowy nadawca”, wypisanie z listy, źródło. */
-export function MessageMeta({ m, loadSource, onMail, verifier = "gmail" }: Props) {
+export function MessageMeta({ m, loadSource, onMail, verifier = "" }: Props) {
   const book = useKnownSenders();
   const [unsub, setUnsub] = useState<Unsubscribe | null>(null);
   const [source, setSource] = useState(false);

@@ -3,21 +3,9 @@
 
 use std::collections::HashSet;
 
-/// Co już widzieliśmy. `None` = pierwsze sprawdzenie (zapisujemy stan, ale niczego nie ogłaszamy).
-#[derive(Default)]
-pub struct Seen {
-    pub ids: Option<HashSet<String>>,
-    /// (nieprzeczytane, wszystkie) w skrzynce przy ostatnim pełnym sprawdzeniu.
-    pub counts: Option<(u32, u32)>,
-}
-
 /// Co już widzieliśmy w skrzynkach IMAP (osobno dla każdego konta; `None` = pierwsze sprawdzenie).
 #[derive(Default)]
 pub struct ImapSeen(pub std::sync::Mutex<std::collections::HashMap<String, Option<HashSet<String>>>>);
-
-/// Stan współdzielony między wywołaniami (zarządzany przez Tauri).
-#[derive(Default)]
-pub struct Notifier(pub std::sync::Mutex<Seen>);
 
 /// Zwraca identyfikatory wątków, których wcześniej nie było, i zapamiętuje bieżący stan.
 pub fn diff_new(seen: &mut Option<HashSet<String>>, current: &[String]) -> Vec<String> {
@@ -43,7 +31,7 @@ pub fn clean_text(s: &str, max: usize) -> String {
 
 /// Nazwa nadawcy bez cudzysłowów i adresu; gdy jej nie ma – sam adres.
 pub fn sender_name(from: &str) -> String {
-    let (name, email) = crate::gmail::split_address(from);
+    let (name, email) = crate::mailtext::split_address(from);
     if name.is_empty() { email } else { name }
 }
 
@@ -137,16 +125,17 @@ pub fn send(title: &str, body: &str) -> Result<(), String> {
 
 /// Pojedyncza wiadomość z powiadomienia, na której można wykonać szybką akcję bez otwierania okna.
 #[derive(Clone)]
-pub enum Quick {
-    Gmail { id: String },
-    Imap { account: String, folder: String, uid: u32 },
+pub struct Quick {
+    pub account: String,
+    pub folder: String,
+    pub uid: u32,
 }
 
 /// Akcje dostępne w dymku powiadomienia (nazwa wewnętrzna, napis na przycisku).
 pub const QUICK_ACTIONS: [(&str, &str); 2] = [("read", "Oznacz jako przeczytaną"), ("archive", "Archiwizuj")];
 
 /// Powiadomienie, którego kliknięcie pokazuje okno aplikacji i wysyła do interfejsu zdarzenie `open-mail`
-/// z opisem wiadomości (`g:identyfikator` dla Gmaila, `i:konto` dla IMAP). Gdy powiadomienie dotyczy jednej
+/// z opisem wiadomości (`i:konto`). Gdy powiadomienie dotyczy jednej
 /// wiadomości (`quick`), ma też przyciski „Oznacz jako przeczytaną” i „Archiwizuj” – akcja wykonuje się w tle,
 /// a interfejs dostaje zdarzenie `mail-changed`, żeby odświeżyć listę. Czekanie na kliknięcie odbywa się
 /// w osobnym wątku; starsze `notify-send` bez obsługi akcji dostaje zwykłe powiadomienie.
@@ -193,17 +182,9 @@ pub fn send_click(app: &tauri::AppHandle, title: &str, body: &str, target: Strin
 
 /// Wykonuje akcję z powiadomienia (w tle, bez pokazywania okna) i prosi interfejs o odświeżenie listy.
 fn run_quick(app: tauri::AppHandle, q: Quick, action: String) {
-    use tauri::{Emitter, Manager};
+    use tauri::Emitter;
     tauri::async_runtime::spawn(async move {
-        let res = match &q {
-            Quick::Gmail { id } => {
-                let state = app.state::<crate::auth::AppState>();
-                crate::gmail::thread_action(&state, id, &action).await
-            }
-            Quick::Imap { account, folder, uid } => {
-                crate::imap_io::imap_act(account.clone(), folder.clone(), *uid, action.clone()).await.map(|_| ())
-            }
-        };
+        let res = crate::imap_io::imap_act(q.account, q.folder, q.uid, action).await;
         if let Err(e) = res {
             let _ = send("Nie udało się wykonać akcji", &e);
         }

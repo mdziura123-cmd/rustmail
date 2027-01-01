@@ -21,53 +21,18 @@ export interface NotifyStatus {
 /** Android: praca w tle – od razu (stałe połączenie), co ok. 15 minut albo wyłączona. */
 export type BgMode = "instant" | "periodic" | "hourly" | "off";
 
-export interface AuthStatus {
-  configured: boolean;
-  builtin?: boolean;
-  email: string | null;
-  needsReauth?: boolean;
-}
-
 export interface Risk {
   level: "none" | "warn" | "high";
   score: number;
   reasons: string[];
 }
 
-export interface ThreadSummary {
-  id: string;
-  subject: string;
-  participants: string;
-  /** Adresy nadawców wątku (oddzielone spacjami). */
-  senders?: string;
-  snippet: string;
-  lastDateMs: number;
-  unread: boolean;
-  starred: boolean;
-  count: number;
-  risk: Risk;
-  dismissed: boolean;
-  labels?: string[];
-}
-
-export interface ThreadPage {
-  threads: ThreadSummary[];
-  nextPageToken: string | null;
-  /** Prawda, gdy wynik pochodzi z lokalnej pamięci (brak połączenia). */
-  offline: boolean;
-}
-
 export interface CacheStatus {
   available: boolean;
   enabled: boolean;
-  ready: boolean;
-  threads: number;
+  /** Liczba wiadomości zapisanych na tym urządzeniu. */
+  mails: number;
   dbPath: string;
-}
-
-export interface Account {
-  email: string;
-  active: boolean;
 }
 
 export interface OutboxItem {
@@ -83,22 +48,6 @@ export interface OutboxItem {
 export interface FlushResult {
   sent: number;
   failed: number;
-}
-
-export interface LabelInfo {
-  id: string;
-  name: string;
-  unread: number;
-}
-
-export interface PollResult {
-  inboxUnread: number;
-  spamUnread: number;
-  labels: LabelInfo[];
-  notified: number;
-  newCount: number;
-  spamMoved: number;
-  spamFlagged: FlagInfo[];
 }
 
 export type SpamMode = "off" | "flag" | "certain" | "aggressive";
@@ -149,17 +98,6 @@ export interface TrainItem {
   participants: string;
 }
 
-export interface FlagInfo {
-  id: string;
-  reason: string;
-}
-
-export interface SyncResult {
-  active: boolean;
-  changed: string[];
-  reset: boolean;
-}
-
 export interface Attachment {
   name: string;
   mime: string;
@@ -197,7 +135,7 @@ export interface MessageView {
   messageId: string;
   references: string;
   risk: Risk;
-  /** Weryfikacja nadawcy przez serwer poczty (Gmail: DMARC, WP: DKIM): verified | failed | unknown. */
+  /** Weryfikacja nadawcy przez serwer poczty (Google: DMARC, WP: DKIM): verified | failed | unknown. */
   auth?: string;
   /** Wypisanie się z listy mailingowej, jeśli nadawca je udostępnia. */
   unsubscribe?: Unsubscribe | null;
@@ -218,21 +156,6 @@ export interface MailSource {
   size: number;
 }
 
-export interface ThreadDetail {
-  id: string;
-  subject: string;
-  messages: MessageView[];
-  unread: boolean;
-  starred: boolean;
-  inInbox: boolean;
-  inSpam: boolean;
-  inTrash: boolean;
-  isDraft: boolean;
-  dismissed: boolean;
-  offline?: boolean;
-  labels?: string[];
-}
-
 export interface OutAttachment {
   name: string;
   mime: string;
@@ -247,7 +170,6 @@ export interface OutgoingMessage {
   html: string;
   inReplyTo: string | null;
   references: string | null;
-  threadId: string | null;
   draftId: string | null;
   attachments: OutAttachment[];
   /** OpenPGP: podpisz własnym kluczem. */
@@ -304,29 +226,7 @@ export interface PgpOpened {
   signature: PgpSig | null;
 }
 
-export interface SentInfo {
-  id: string;
-  threadId: string;
-}
-
-export interface DraftContent {
-  draftId: string;
-  to: string;
-  cc: string;
-  bcc: string;
-  subject: string;
-  html: string;
-  inReplyTo: string;
-  references: string;
-}
-
 export interface SchedItem { id: number; sendAtMs: number; to: string; subject: string }
-export interface SnoozeItem { threadId: string; subject: string; wakeMs: number }
-
-export type ThreadAction =
-  | "archive" | "unarchive" | "read" | "unread" | "star" | "unstar"
-  | "spam" | "notspam" | "trash" | "untrash";
-
 export interface UpdateInfo {
   available: boolean;
   current: string;
@@ -343,7 +243,8 @@ export interface UpdateState {
 export interface ImapAccount { email: string; host: string }
 export interface ImapFolder { name: string; label: string; role: string }
 export interface ImapRow { uid: number; from: string; subject: string; dateMs: number; unread: boolean; starred: boolean; /** Klucz rozmowy (wiadomości z tym samym kluczem to jeden wątek). */ threadKey?: string }
-export interface ImapPage { rows: ImapRow[]; next: number | null; total: number }
+/** `offline`: lista z pamięci tego urządzenia, bo nie ma połączenia. */
+export interface ImapPage { rows: ImapRow[]; next: number | null; total: number; offline?: boolean }
 export interface ImapStart { folders: ImapFolder[]; folder: string; page: ImapPage; counts: { name: string; unseen: number }[] }
 /** Gdzie trafiła wiadomość po przeniesieniu (do cofnięcia). */
 export interface ImapActOut { folder?: string | null; uid?: number | null }
@@ -353,9 +254,12 @@ export interface ImapMsg {
   messageId: string; references: string; replyTo: string;
   text: string; html: string; attachments: Attachment[]; unread: boolean; starred: boolean;
   unsubscribe?: Unsubscribe | null;
-  /** Weryfikacja nadawcy przez serwer WP (podpis DKIM domeny z pola „Od”). */
+  /** Weryfikacja nadawcy przez serwer: verified | failed | unknown; `verifier`: wp | google | pusty. */
   auth?: string;
-  /** Lokalna ocena phishingu (te same reguły co w Gmailu). */
+  verifier?: string;
+  /** Kopia z tego urządzenia, bo nie ma połączenia. */
+  offline?: boolean;
+  /** Lokalna ocena phishingu. */
   risk?: Risk;
   /** Klucz do oznaczenia jako bezpiecznej i czy już ją tak oznaczono. */
   safeKey?: string;
@@ -377,3 +281,24 @@ export interface CalEvent {
   untilMs: number;
   reminded?: number;
 }
+
+/** Odłożona wiadomość; `id` = „folder|numer”. */
+export interface SnoozeItem { id: string; subject: string; wakeMs: number }
+
+export type Security = "tls" | "starttls";
+
+/** Serwery konta: IMAP (odbieranie) i SMTP (wysyłanie). Puste `user` = adres e-mail. */
+export interface MailServers {
+  host: string;
+  port: number;
+  sec: Security;
+  user: string;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSec: Security;
+}
+
+export interface MailPreset { settings: MailServers | null; hint: string | null; blocked: string | null }
+
+/** Informacja po usunięciu logowania przez Google: odłączone konta i niewysłane wiadomości (do kogo, temat). */
+export interface GmailNotice { accounts: string[]; waiting: [string, string][] }

@@ -83,18 +83,6 @@ pub fn decide(mode: Mode, votes: &[Vote]) -> Decision {
     }
 }
 
-/// Czy wątku nie wolno ruszać automatycznie (użytkownik już się nim zajął lub jest dla niego ważny).
-pub fn is_protected(starred: bool, dismissed: bool, participants: &str, labels: &[String]) -> bool {
-    if starred || dismissed {
-        return true;
-    }
-    // „Ja” w uczestnikach = użytkownik brał udział w rozmowie.
-    if participants.split(',').any(|p| p.trim() == "Ja") {
-        return true;
-    }
-    labels.iter().any(|l| l == "STARRED" || l.starts_with("Label_"))
-}
-
 // ---------- Normalizacja tekstu ----------
 
 /// Małe litery i bez polskich znaków diakrytycznych (wiele spamu pisze „wygrales” zamiast „wygrałeś”).
@@ -507,16 +495,6 @@ mod tests {
         assert_eq!(Mode::parse("certain"), Mode::Certain);
         assert_eq!(Mode::parse("???"), Mode::Off);
         assert_eq!(Mode::parse(Mode::Aggressive.as_str()), Mode::Aggressive);
-    }
-
-    #[test]
-    fn protection() {
-        assert!(is_protected(true, false, "Ala", &[]));
-        assert!(is_protected(false, true, "Ala", &[]));
-        assert!(is_protected(false, false, "Ala, Ja", &[]));
-        assert!(!is_protected(false, false, "Jan Kowalski", &[]));
-        assert!(!is_protected(false, false, "Jacek", &["INBOX".to_string()]));
-        assert!(is_protected(false, false, "Ala", &["Label_12".to_string()]));
     }
 
     #[test]

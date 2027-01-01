@@ -24,7 +24,7 @@ pub fn desktop_entry(appimage: &str) -> Option<String> {
          Version=1.0\n\
          Name=RustMail\n\
          GenericName=Klient poczty\n\
-         Comment=Bezpieczny klient poczty Gmail i WP\n\
+         Comment=Bezpieczny klient poczty\n\
          Exec=\"{appimage}\"\n\
          Icon={DESKTOP_ID}\n\
          Terminal=false\n\

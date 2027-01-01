@@ -7,7 +7,7 @@ interface Props {
   /** Podpis domyślny (dla kont bez własnego). */
   initial: string;
   accounts: { id: string; label: string }[];
-  /** Podpisy własne kont (klucz: „gmail” albo „imap:adres”). */
+  /** Podpisy własne kont (klucz: „imap:adres”). */
   values: Record<string, string>;
   onClose: () => void;
   /** `id` = null oznacza podpis domyślny; `text` = null oznacza powrót konta do podpisu domyślnego. */
@@ -59,7 +59,7 @@ export function SignatureDialog({ initial, accounts, values, onClose, onSaved }:
         <ModalHead title="Podpis wiadomości" onClose={onClose} disabled={busy} esc />
         <p className="hint">
           Podpis jest zapisany tylko na tym komputerze i dodawany do nowych wiadomości oraz odpowiedzi (zwykły tekst).
-          Nie jest synchronizowany z podpisem ustawionym w Gmailu. Każde konto może mieć własny podpis; konta bez własnego używają domyślnego.
+          Nie jest synchronizowany z podpisem ustawionym na stronie poczty. Każde konto może mieć własny podpis; konta bez własnego używają domyślnego.
         </p>
         <label className="check sound-row">
           <span>Dla konta</span>

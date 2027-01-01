@@ -1,8 +1,6 @@
-mod accounts;
 mod pdfview;
 mod autoreply;
 mod printing;
-mod auth;
 mod background;
 // Poza Androidem używane częściowo (testy i wspólna lista ogłoszonych wiadomości).
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -18,14 +16,12 @@ mod calwin;
 mod badge;
 mod blocklist;
 mod commands;
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 mod dbkey;
 mod compose;
 mod dbsafe;
 mod dismissed;
 mod filetype;
-mod gmail;
-mod labels;
+mod gone;
 mod mailinfo;
 mod pgp;
 mod pgp_mail;
@@ -34,7 +30,6 @@ mod lock;
 mod later;
 mod launcher;
 mod notify;
-mod offline;
 mod phishing;
 mod remote;
 mod rules;
@@ -42,9 +37,13 @@ mod safety;
 mod scan;
 mod secrets;
 mod signature;
+mod imap_body;
 mod imap_io;
+mod mailtext;
+mod net;
 mod imap_proto;
 mod spam;
+mod spell;
 mod spam_io;
 mod store;
 mod privfs;
@@ -55,26 +54,22 @@ mod consent;
 mod translate;
 mod update;
 
-/// Otwiera bazę. Na telefonie zapamiętuje wyliczony klucz, żeby następne uruchomienia nie liczyły go od nowa.
+/// Otwiera bazę. Zapamiętuje wyliczony klucz w tym samym sejfie co klucz bazy, żeby następne uruchomienia nie liczyły
+/// go od nowa. Do otwarcia bazy nadal potrzebny jest sejf systemu.
 fn open_store(dir: &std::path::Path, key: &str) -> store::Store {
-    #[cfg(target_os = "android")]
-    {
-        let raw = secrets::get("db_raw").ok().flatten();
-        let s = store::Store::open_with(dir, key, raw.as_deref());
-        if let Some(salt) = store::Store::salt(dir) {
-            if !raw.is_some_and(|r| dbkey::raw_matches(&r, &salt)) {
-                let key = key.to_string();
-                std::thread::spawn(move || {
-                    if let Some(r) = dbkey::derive_raw(&key, &salt) {
-                        let _ = secrets::set("db_raw", &r);
-                    }
-                });
-            }
+    let raw = secrets::get("db_raw").ok().flatten();
+    let s = store::Store::open_with(dir, key, raw.as_deref());
+    if let Some(salt) = store::Store::salt(dir) {
+        if !raw.is_some_and(|r| dbkey::raw_matches(&r, &salt)) {
+            let key = key.to_string();
+            std::thread::spawn(move || {
+                if let Some(r) = dbkey::derive_raw(&key, &salt) {
+                    let _ = secrets::set("db_raw", &r);
+                }
+            });
         }
-        s
     }
-    #[cfg(not(target_os = "android"))]
-    store::Store::open(dir, key)
+    s
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -84,6 +79,21 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+
+    // Duże bufory (załączniki) osobno od reszty pamięci i najwyżej dwie areny: po zwolnieniu wracają do systemu.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        extern "C" {
+            fn mallopt(param: i32, value: i32) -> i32;
+        }
+        const M_MMAP_THRESHOLD: i32 = -3;
+        const M_ARENA_MAX: i32 = -8;
+        // SAFETY: wywoływane na samym początku, zanim powstaną inne wątki.
+        unsafe {
+            mallopt(M_MMAP_THRESHOLD, 128 * 1024);
+            mallopt(M_ARENA_MAX, 2);
+        }
     }
 
     // Jedna kopia aplikacji: drugie uruchomienie (np. z przypiętego skrótu) tylko pokazuje okno pierwszej.
@@ -116,8 +126,7 @@ pub fn run() {
             #[cfg(mobile)]
             let _ = (window, event);
         })
-        .manage(auth::AppState::new())
-        .manage(notify::Notifier::default())
+        .manage(net::AppState::new())
         .manage(calwin::CalPrefill::default())
         .manage(notify::ImapSeen::default())
         .manage(spam_io::SpamState::default())
@@ -146,7 +155,7 @@ pub fn run() {
             let key = match secrets::get("db_key") {
                 Ok(Some(k)) => Some(k),
                 Ok(None) => {
-                    let k = auth::random_urlsafe(32);
+                    let k = net::random_urlsafe(32);
                     secrets::set("db_key", &k).ok().map(|_| k)
                 }
                 Err(_) => None,
@@ -155,28 +164,12 @@ pub fn run() {
                 (Ok(dir), Some(k)) => open_store(&dir.join("cache"), &k),
                 _ => store::Store::disabled(),
             };
+            gone::run(app.handle(), &store, app.state::<net::AppState>().http.clone());
             app.manage(store);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
-            commands::auth_status,
-            commands::save_client,
-            commands::clear_client,
-            commands::sign_in,
-            commands::sign_out,
-            commands::list_threads,
-            commands::get_thread,
-            commands::search_threads,
-            commands::sync_now,
-            commands::list_accounts,
-            commands::switch_account,
-            commands::queue_message,
-            commands::list_outbox,
-            commands::retry_outbox,
-            commands::delete_outbox,
-            commands::flush_outbox,
-            commands::poll_mail,
             commands::spam_get_config,
             commands::spam_set_config,
             commands::spam_status,
@@ -197,14 +190,20 @@ pub fn run() {
             translate::translate_set_enabled,
             translate::translate_grant,
             translate::translate_revoke,
-            commands::spam_scan_now,
             commands::spam_train,
-            commands::spam_bootstrap,
             commands::spam_refresh_lists,
-            commands::spam_restore,
-            commands::spam_move,
-            commands::create_label,
             imap_io::imap_accounts,
+            imap_io::imap_preset,
+            imap_io::imap_detect,
+            imap_io::imap_settings,
+            imap_io::imap_folder_create,
+            imap_io::imap_import,
+            imap_io::spam_scan_now,
+            imap_io::spam_bootstrap,
+            imap_io::spam_decide,
+            imap_io::rules_apply,
+            gone::gmail_notice,
+            gone::gmail_notice_done,
             imap_io::imap_login,
             imap_io::imap_logout,
             imap_io::imap_folders,
@@ -234,8 +233,6 @@ pub fn run() {
             imap_io::imap_start,
             commands::start_cache_get,
             commands::start_cache_put,
-            commands::import_label,
-            commands::import_message,
             commands::test_notification,
             commands::notify_status,
             commands::notify_ask,
@@ -255,15 +252,10 @@ pub fn run() {
             background::set_unread,
             backup::backup_export,
             backup::backup_import,
-            later::schedule_message,
             later::schedule_list,
             later::schedule_delete,
             later::schedule_release,
             imap_io::imap_schedule_message,
-            later::snooze_add,
-            later::snooze_list,
-            later::snooze_due,
-            later::snooze_done,
             later::imap_snooze_add,
             later::imap_snooze_list,
             later::imap_snooze_due,
@@ -273,7 +265,6 @@ pub fn run() {
             rules::rules_list,
             rules::rules_add,
             rules::rules_delete,
-            commands::set_thread_label,
             commands::cache_status,
             commands::set_offline_enabled,
             commands::clear_cache,
@@ -281,28 +272,21 @@ pub fn run() {
             commands::get_sender_lists,
             commands::add_sender_rule,
             commands::remove_sender_rule,
-            commands::send_message,
-            commands::save_draft,
-            commands::delete_draft,
-            commands::open_draft,
-            commands::thread_action,
             commands::fetch_image,
             commands::open_url,
-            commands::download_attachment,
-            commands::message_source,
             commands::mute_thread,
-            commands::sender_spam_count,
-            commands::sender_spam_apply,
             imap_io::imap_sender_spam,
             commands::mute_status,
+            spell::spell_load,
+            spell::spell_check,
+            spell::spell_suggest,
+            spell::spell_close,
             lock::lock_status,
             lock::lock_set,
             lock::lock_clear,
             lock::lock_verify,
             lock::lock_engage,
             lock::lock_state,
-            commands::preview_attachment,
-            commands::rules_apply,
             calendar::cal_range,
             calendar::cal_save,
             calendar::cal_delete,
@@ -312,9 +296,7 @@ pub fn run() {
             imap_io::imap_idle_set,
             autoreply::autoreply_get,
             autoreply::autoreply_set,
-            commands::ics_gmail,
             commands::cal_export,
-            commands::preview_pdf,
             imap_io::imap_preview_pdf,
             imap_io::imap_ics,
             calwin::cal_take_prefill,
@@ -335,14 +317,12 @@ pub fn run() {
             pgp_mail::pgp_keys,
             pgp_mail::pgp_generate,
             pgp_mail::pgp_import,
-            pgp_mail::pgp_import_gmail_att,
             pgp_mail::pgp_import_imap_att,
             pgp_mail::pgp_export_public,
             pgp_mail::pgp_save_key,
             pgp_mail::pgp_delete,
             pgp_mail::pgp_forget,
             pgp_mail::pgp_check_recipients,
-            pgp_mail::pgp_open_gmail,
             pgp_mail::pgp_open_imap,
             pgp_mail::pgp_save_attachment,
         ])

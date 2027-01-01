@@ -29,11 +29,10 @@ starszej wersji na nowszą.
 - Aktualizacje sprawdza się ręcznie: ikona w Ustawieniach albo na dole panelu folderów (automat jest domyślnie wyłączony).
 - Motyw „Oszczędny” (czysta czerń, bez animacji) zmniejsza pobór energii na ekranach OLED/AMOLED.
 - Załączniki i eksporty trafiają do folderu **Download/RustMail**.
-- Logowanie Gmail: po zalogowaniu w przeglądarce wróć do RustMail – logowanie dokończy się samo.
 - Praca w tle (Ustawienia → Powiadomienia): „od razu” (stałe połączenie IMAP IDLE, stałe ciche powiadomienie),
   „co ok. 15 minut”, „co ok. godzinę” albo wyłączona. Działa w osobnym procesie `:bg` bez okna i tylko odczytuje pocztę – filtr spamu,
   reguły, autoodpowiedź i zaplanowana wysyłka wykonują się po otwarciu aplikacji.
-- Bateria: w trybie „od razu” jedno otwarte połączenie na konto IMAP, odnawiane co ok. 24 min (Gmail co 10 min);
+- Bateria: w trybie „od razu” jedno otwarte połączenie na konto IMAP, odnawiane co ok. 24 min;
   bez sieci nic nie ponawia; przy oszczędzaniu baterii albo ≤15% sprawdzanie co ok. godzinę. Okno po schowaniu
   zatrzymuje swoje zegary i połączenia – poczty pilnuje wtedy tylko proces `:bg`.
 - Przypomnienia z kalendarza to alarmy systemowe – działają także przy zamkniętej aplikacji.

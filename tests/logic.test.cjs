@@ -121,10 +121,10 @@ test("odpowiedzi: temat i escapowanie", () => {
 
 // ---------- Wyszukiwanie ----------
 
-test("wyszukiwanie: zapytanie dla Gmaila i IMAP", () => {
+test("wyszukiwanie: zapytanie z opcji", () => {
   const f = { ...search.EMPTY_FILTERS, from: "anna@firma.pl", dateFrom: "2026-12-01", dateTo: "2026-12-31" };
-  assert.equal(search.buildQuery("faktura", f, "gmail"), 'faktura from:"anna@firma.pl" after:2026/12/01 before:2027/01/01');
-  assert.equal(search.buildQuery("", f, "imap"), 'od:"anna@firma.pl" po:2026-12-01 przed:2027-01-01');
+  assert.equal(search.buildQuery("faktura", f), 'faktura od:"anna@firma.pl" po:2026-12-01 przed:2027-01-01');
+  assert.equal(search.buildQuery("", { ...f, subject: 'a "b"' }), 'od:"anna@firma.pl" temat:"a b" po:2026-12-01 przed:2027-01-01');
   assert.equal(search.hasFilters(search.EMPTY_FILTERS), false);
   assert.equal(search.validDate("2026-02-30"), false);
   assert.equal(search.validDate("2026-02-28"), true);

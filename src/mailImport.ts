@@ -48,5 +48,5 @@ export const toBase64 = (binary: string) => btoa(binary);
 
 export function defaultLabel(fileName: string): string {
   const base = fileName.replace(/\.(mbox|eml|mbx)$/i, "").replace(/[\u0000-\u001f]/g, "").trim() || "poczta";
-  return `Import/${base}`.slice(0, 100);
+  return `Import ${base}`.slice(0, 60);
 }

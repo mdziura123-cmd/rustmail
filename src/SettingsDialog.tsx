@@ -15,22 +15,21 @@ import { isThemeId, THEMES, type ThemeId } from "./themes";
 import { getMailDark, setMailDark } from "./readerPrefs";
 import { AutoReplySettings } from "./AutoReplySettings";
 import { getProvider, PROVIDERS, setProvider, type Provider } from "./translateProviders";
-import type { Account, BgMode, ImapAccount } from "./types";
+import type { BgMode, ImapAccount } from "./types";
 import { IS_ANDROID } from "./platform";
 import { AndroidBackground, AndroidNotify } from "./AndroidNotify";
 
-export type SettingsTarget = "signature" | "senders" | "offline" | "spam" | "import" | "addGmail" | "addImap";
+export type SettingsTarget = "signature" | "senders" | "offline" | "spam" | "import" | "addAccount";
 
 interface Props {
   /** Telefon i wąskie okno: lista działów i osobny ekran każdego działu zamiast przewijanych zakładek. */
   phone: boolean;
-  gmail: Account[];
   imap: ImapAccount[];
-  busy: boolean;
   activeOnly: boolean;
   onActiveOnly: (on: boolean) => void;
-  onSignOut: () => void;
-  onSignOutImap: (email: string) => void;
+  onSignOut: (email: string) => void;
+  /** Serwery i hasło istniejącego konta. */
+  onEditAccount: (email: string) => void;
   notify: boolean;
   content: boolean;
   background: boolean;
@@ -81,7 +80,7 @@ type Tab = (typeof TABS)[number]["id"];
 const DESKTOP_ONLY: Tab[] = ["pgp", "shortcuts"];
 const GROUPS: { title: string; tabs: [Tab, string][] }[] = [
   { title: "Aplikacja", tabs: [["general", "Motyw, skala, lista wiadomości"], ["notify", "Nowa poczta, praca w tle, bateria"], ["weather", "Miasto i pogoda na pasku"]] },
-  { title: "Poczta", tabs: [["accounts", "Dodawanie i wylogowanie"], ["mail", "Podpis, reguły, szablony, offline"], ["contacts", "Zapisane adresy"], ["autoreply", "Odpowiedź w czasie nieobecności"], ["translate", "Tłumaczenie wiadomości"]] },
+  { title: "Poczta", tabs: [["accounts", "Dodawanie, serwery i usuwanie"], ["mail", "Podpis, reguły, szablony, offline"], ["contacts", "Zapisane adresy"], ["autoreply", "Odpowiedź w czasie nieobecności"], ["translate", "Tłumaczenie wiadomości"]] },
   { title: "Ochrona", tabs: [["spam", "Wykrywanie spamu"], ["security", "Kod PIN i blokada"], ["pgp", "Klucze i szyfrowanie"], ["backup", "Zapis i przywracanie danych"]] },
   { title: "Program", tabs: [["shortcuts", "Zmiana klawiszy"], ["updates", "Wersja i nowości"], ["log", "Zdarzenia do diagnozy"]] },
 ];
@@ -91,7 +90,7 @@ const TAB_KEY = "rm.settingsTab";
 const KEYWORDS: Record<Tab, string> = {
   general: "tryb biurowy biznes styl czytanie ciemne tło maili rozmiar tekstu motyw kolor ciemny jasny skala rozmiar powiększenie podpisy ikony dotyk gęstość lista zwarta przestronna cofnij wysyłkę",
   notify: "powiadomienia dźwięk zasobnik tło tray minimalizuj zamknij sprawdzanie poczty",
-  accounts: "konto gmail wp imap dodaj wyloguj",
+  accounts: "konto poczta gmail wp onet interia o2 imap smtp serwer port hasło dodaj usuń wyloguj",
   mail: "podpis listy nadawców offline import mbox eml reguły szablony",
   contacts: "adresy kontakty książka",
   autoreply: "urlop autoodpowiedź nieobecność automatyczna odpowiedź wakacje out of office",
@@ -361,7 +360,7 @@ export function SettingsDialog(p: Props) {
         <button className="small" onClick={() => setConfirmOut(null)}>Anuluj</button>
       </>
     ) : (
-      <button className="small" onClick={() => setConfirmOut(key)}>Wyloguj</button>
+      <button className="small" onClick={() => setConfirmOut(key)}>Usuń</button>
     );
   const current = TABS.find((t) => t.id === tab) ?? TABS[0];
   const content = (
@@ -418,7 +417,7 @@ export function SettingsDialog(p: Props) {
             </Card>
             <Card title="Gdy aplikacja jest otwarta">
               <Check checked={p.activeOnly} onChange={p.onActiveOnly}>Sprawdzaj tylko konto, na którym pracuję</Check>
-              <p className="hint">Konta IMAP (np. WP) same zgłaszają nową pocztę, Gmail jest sprawdzany co 2 minuty.</p>
+              <p className="hint">Serwer sam zgłasza nową pocztę; dodatkowo aplikacja sprawdza ją co 5 minut.</p>
             </Card>
           </>
         )}
@@ -467,35 +466,29 @@ export function SettingsDialog(p: Props) {
                   )}
                 </>
               )}
-              <p className="hint">Poczta jest sprawdzana co minutę, także gdy aplikacja działa w tle (w zasobniku, po zamknięciu okna).</p>
+              <p className="hint">Serwer sam zgłasza nową pocztę, a dla pewności aplikacja sprawdza ją co 5 minut (co minutę, jeśli serwer nie umie zgłaszać) – także gdy aplikacja działa w tle (w zasobniku, po zamknięciu okna).</p>
             </Card>
           </>
         )}
         {tab === "accounts" && (
           <>
-            <Card title="Zalogowane konta">
+            <Card title="Twoje konta">
               <ul className="set-acc">
-                {p.gmail.map((a) => (
-                  <li key={"g" + a.email}>
-                    <span className="set-acc-name"><strong>{a.email}</strong> <span className="hint">Gmail</span></span>
-                    <span className="set-acc-act">{a.active ? out("g" + a.email, p.onSignOut) : <span className="hint">aby wylogować, przełącz się na to konto</span>}</span>
-                  </li>
-                ))}
                 {p.imap.map((a) => (
                   <li key={"i" + a.email}>
-                    <span className="set-acc-name"><strong>{a.email}</strong> <span className="hint">WP / IMAP</span></span>
-                    <span className="set-acc-act">{out("i" + a.email, () => p.onSignOutImap(a.email))}</span>
+                    <span className="set-acc-name"><strong>{a.email}</strong> <span className="hint">{a.host}</span></span>
+                    <span className="set-acc-act"><button className="small" onClick={() => p.onEditAccount(a.email)}>Serwery i hasło</button>{out("i" + a.email, () => p.onSignOut(a.email))}</span>
                   </li>
                 ))}
-                {p.gmail.length + p.imap.length === 0 && <li className="hint">Brak zalogowanych kont.</li>}
+                {p.imap.length === 0 && <li className="hint">Brak kont.</li>}
               </ul>
-              <p className="hint">Wylogowanie usuwa z tego komputera zapisane dane logowania do konta. Wiadomości na serwerze zostają.</p>
+              <p className="hint">Usunięcie konta kasuje z tego urządzenia jego hasło i zapisane dane. Wiadomości na serwerze zostają.</p>
             </Card>
             <Card title="Dodaj konto">
               <div className="set-grid">
-                <button className="set-tile" disabled={p.busy} onClick={() => p.onOpen("addGmail")}>+ Konto Gmail…</button>
-                <button className="set-tile" onClick={() => p.onOpen("addImap")}>+ Konto WP / inne IMAP…</button>
+                <button className="set-tile" onClick={() => p.onOpen("addAccount")}>+ Dodaj konto pocztowe…</button>
               </div>
+              <p className="hint">Dowolna poczta z dostępem przez IMAP: WP, O2, Onet, Interia, Gmail, iCloud, firmowa. Serwery znanych dostawców wpisują się same, pozostałe można podać ręcznie.</p>
             </Card>
           </>
         )}
@@ -514,7 +507,7 @@ export function SettingsDialog(p: Props) {
           </>
         )}
         {tab === "contacts" && <Card solo><AddressBook /></Card>}
-        {tab === "autoreply" && <Card><AutoReplySettings accounts={[...p.gmail.map((a) => a.email), ...p.imap.map((a) => a.email)]} /></Card>}
+        {tab === "autoreply" && <Card><AutoReplySettings accounts={p.imap.map((a) => a.email)} /></Card>}
         {tab === "translate" && <Card title="Angielski → polski"><TranslateSettings /></Card>}
         {tab === "weather" && <Card solo><WeatherSettings /></Card>}
         {tab === "spam" && (
@@ -524,7 +517,7 @@ export function SettingsDialog(p: Props) {
           </Card>
         )}
         {tab === "security" && <Card><LockSettings idle={p.lockIdle} onIdle={p.onLockIdle} /></Card>}
-        {tab === "pgp" && <Card><PgpSettings accounts={[...p.gmail.map((a) => a.email), ...p.imap.map((a) => a.email)]} /></Card>}
+        {tab === "pgp" && <Card><PgpSettings accounts={p.imap.map((a) => a.email)} /></Card>}
         {tab === "shortcuts" && <Card><KeyEditor onChanged={p.onKeysChanged} /></Card>}
         {tab === "backup" && <Card><Backup /></Card>}
         {tab === "updates" && (

@@ -1,4 +1,4 @@
-/** Skróty klawiszowe (jak w Gmailu). Czysta logika: łatwa do przetestowania, bez zależności od React. */
+/** Skróty klawiszowe. Czysta logika: łatwa do przetestowania, bez zależności od React. */
 
 export type Cmd =
   | "next" | "prev" | "archive" | "trash" | "spam" | "reply" | "replyAll" | "forward"

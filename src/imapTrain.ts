@@ -1,4 +1,4 @@
-// Uczenie lokalnego filtra spamu decyzjami użytkownika w kontach IMAP (tak jak w Gmailu).
+// Uczenie lokalnego filtra spamu decyzjami użytkownika.
 import { api } from "./api";
 
 /** Identyfikator wiadomości dla modelu: tylko litery i cyfry, do 64 znaków, numer UID na początku. */

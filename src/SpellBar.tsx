@@ -1,7 +1,7 @@
 import { cssZoom } from "./display";
 import { useEffect, useRef, useState } from "react";
 import type { EditorApi } from "./RichEditor";
-import { addCustomWord, checkWords, ensureSpell, extractWords, suggestWord, type SpellLang } from "./spell";
+import { addCustomWord, checkWords, ensureSpell, extractWords, holdSpell, suggestWord, type SpellLang } from "./spell";
 
 const LANG_KEY = "rm.spell";
 type Mode = SpellLang | "off";
@@ -40,6 +40,7 @@ export function SpellBar({ getHtml, tick, api, compact }: Props) {
     try { localStorage.setItem(LANG_KEY, m); } catch { /* pamięć niedostępna */ }
   };
 
+  useEffect(holdSpell, []);
   // Wczytanie słownika po wyborze języka.
   useEffect(() => {
     setBad([]);
@@ -58,13 +59,6 @@ export function SpellBar({ getHtml, tick, api, compact }: Props) {
   const showBad = (list: string[]) => {
     setBad(list);
     api.current?.highlight(list);
-    for (const w of list.slice(0, 4)) {
-      setSugg((s) => {
-        if (s[w]) return s;
-        void suggestWord(w).then((r) => setSugg((x) => ({ ...x, [w]: r }))).catch(() => {});
-        return s;
-      });
-    }
   };
 
   // Sprawdzanie z opóźnieniem po przerwie w pisaniu.
@@ -86,7 +80,7 @@ export function SpellBar({ getHtml, tick, api, compact }: Props) {
   };
   const fix = (w: string, to: string) => { api.current?.replaceWord(w, to); drop(w); };
   const ignore = (w: string) => { ignored.current.add(w); drop(w); };
-  const learn = (w: string) => { void addCustomWord(w).then(() => drop(w)).catch(() => {}); };
+  const learn = (w: string) => { addCustomWord(w); drop(w); };
   const ask = (w: string) => { void suggestWord(w).then((r) => setSugg((x) => ({ ...x, [w]: r }))).catch(() => {}); };
   const keep = (e: React.MouseEvent) => e.preventDefault();
 

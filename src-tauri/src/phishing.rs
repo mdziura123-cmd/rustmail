@@ -58,14 +58,14 @@ pub struct Signals<'a> {
     pub mine: bool,
     /// Nadawca jest na liście zablokowanych użytkownika.
     pub blocked: bool,
-    /// Nadawca jest na liście zaufanych użytkownika (działa tylko, gdy Gmail potwierdza DMARC=pass,
+    /// Nadawca jest na liście zaufanych użytkownika (działa tylko, gdy serwer poczty potwierdza nadawcę,
     /// bo sam adres nadawcy można podrobić).
     pub allowed: bool,
 }
 
-// ---------- Wyniki uwierzytelniania (Gmail: mx.google.com) ----------
+// ---------- Wyniki uwierzytelniania (serwery Google: mx.google.com) ----------
 
-/// Odczytuje SPF/DKIM/DMARC wyłącznie z nagłówków dodanych przez Gmail (authserv-id `mx.google.com`).
+/// Konto Gmail dodane przez IMAP: odczytuje SPF/DKIM/DMARC wyłącznie z nagłówków dodanych przez Google (`mx.google.com`).
 /// Nagłówki Authentication-Results podstawione przez nadawcę mają inny identyfikator i są ignorowane.
 pub fn parse_auth_results(values: &[&str]) -> AuthResults {
     let mut out = AuthResults::default();
@@ -387,16 +387,16 @@ pub fn assess(s: &Signals) -> Assessment {
     let skip_sender = s.allowed && !s.blocked && matches!(s.auth.dmarc.as_deref(), Some("pass"));
 
     if !skip_sender {
-    // 1) Uwierzytelnianie nadawcy według Gmaila
+    // 1) Uwierzytelnianie nadawcy według serwera poczty
     let bad = |v: &Option<String>| matches!(v.as_deref(), Some("fail" | "softfail" | "permerror"));
     if matches!(s.auth.dmarc.as_deref(), Some("fail")) {
-        f.add(4, "Gmail: nadawca nie przeszedł weryfikacji DMARC – wiadomość mogła zostać podrobiona.");
+        f.add(4, "Serwer poczty: nadawca nie przeszedł weryfikacji DMARC – wiadomość mogła zostać podrobiona.");
     }
     if bad(&s.auth.spf) {
-        f.add(2, "Gmail: serwer, z którego wysłano wiadomość, nie jest uprawniony do wysyłania poczty z tej domeny (SPF).");
+        f.add(2, "Serwer poczty: komputer, z którego wysłano wiadomość, nie jest uprawniony do wysyłania poczty z tej domeny (SPF).");
     }
     if matches!(s.auth.dkim.as_deref(), Some("fail" | "permerror")) {
-        f.add(2, "Gmail: podpis cyfrowy wiadomości (DKIM) jest nieprawidłowy.");
+        f.add(2, "Serwer poczty: podpis cyfrowy wiadomości (DKIM) jest nieprawidłowy.");
     }
 
     // 2) Nazwa wyświetlana zawiera inny adres e-mail

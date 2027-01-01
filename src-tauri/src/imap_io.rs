@@ -1,6 +1,7 @@
-//! Poczta przez IMAP (WP, O2 i inne serwery) – osobny, niezależny od Gmaila moduł.
-//! Zasady: połączenie tylko szyfrowane (TLS, port 993) z weryfikacją certyfikatu; hasło w systemowym sejfie;
-//! każde polecenie z interfejsu otwiera własne krótkie połączenie (prosto i bez wiszących sesji).
+//! Poczta przez IMAP i SMTP (dowolny serwer).
+//! Zasady: połączenie tylko szyfrowane (TLS od początku albo STARTTLS) z weryfikacją certyfikatu – bez wyjątków;
+//! hasło w systemowym sejfie; otwarte połączenie jest przez chwilę używane ponownie, żeby nie logować się za każdym razem;
+//! treść wiadomości jest pobierana bez załączników, a załącznik dopiero po kliknięciu.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -15,7 +16,8 @@ use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 use tokio_rustls::TlsConnector;
 
 use crate::imap_proto::{self as p, LIT};
-use crate::auth::AppState;
+use crate::imap_body::{self as body, Leaf};
+use crate::net::AppState;
 use crate::notify;
 use crate::secrets;
 use crate::spam_io::{self, ImapCand, SpamState};
@@ -31,11 +33,60 @@ const PAGE: u32 = 25;
 const PREVIEWS_PER_POLL: usize = 15;
 const PREVIEW_BYTES: usize = 30_000;
 
+/// Szyfrowanie: od pierwszego bajtu albo włączane poleceniem STARTTLS przed logowaniem. Innych nie ma.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Default, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum Sec {
+    #[default]
+    Tls,
+    Starttls,
+}
+
+/// Serwery konta. Puste `user` = adres e-mail, puste `smtp_host` = nazwa wyprowadzona z serwera IMAP (starsze konta).
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub host: String,
+    #[serde(default = "port_imap")]
+    pub port: u16,
+    #[serde(default)]
+    pub sec: Sec,
+    #[serde(default)]
+    pub user: String,
+    #[serde(default)]
+    pub smtp_host: String,
+    #[serde(default = "port_smtp")]
+    pub smtp_port: u16,
+    #[serde(default)]
+    pub smtp_sec: Sec,
+}
+
+fn port_imap() -> u16 {
+    993
+}
+fn port_smtp() -> u16 {
+    465
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 struct Creds {
     email: String,
     password: String,
-    host: String,
+    #[serde(flatten)]
+    net: Settings,
+}
+
+impl Creds {
+    fn user(&self) -> &str {
+        if self.net.user.is_empty() { &self.email } else { &self.net.user }
+    }
+    fn smtp_host(&self) -> String {
+        if self.net.smtp_host.is_empty() { p::smtp_host(&self.net.host) } else { self.net.smtp_host.clone() }
+    }
+    /// Konto na serwerach Google (dodane przez IMAP): kopię do Wysłanych zapisuje tam sam serwer.
+    fn is_google(&self) -> bool {
+        self.net.host.ends_with(".gmail.com")
+    }
 }
 
 fn save_all(v: &[Creds]) -> Result<(), String> {
@@ -85,16 +136,26 @@ async fn tmo<T>(
     }
 }
 
+/// Wspólna konfiguracja: kolejne połączenia z tym samym serwerem wznawiają sesję TLS zamiast zaczynać od nowa.
 fn tls_config() -> Result<Arc<ClientConfig>, String> {
+    static CFG: std::sync::OnceLock<Arc<ClientConfig>> = std::sync::OnceLock::new();
+    if let Some(c) = CFG.get() {
+        return Ok(c.clone());
+    }
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    // Testy z prawdziwym serwerem (docs/TESTY_SERWER.md) mają własny urząd certyfikacji. W programie tego nie ma.
+    #[cfg(test)]
+    if let Some(ca) = std::env::var_os("RUSTMAIL_TEST_CA") {
+        roots.add(std::fs::read(ca).unwrap().into()).unwrap();
+    }
     let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
     let cfg = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| format!("Konfiguracja TLS: {e}"))?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    Ok(Arc::new(cfg))
+    Ok(CFG.get_or_init(|| Arc::new(cfg)).clone())
 }
 
 struct Resp {
@@ -114,10 +175,96 @@ struct Conn {
     n: u32,
     /// Serwer zgłosił nową wiadomość przy okazji innego polecenia (nie w trakcie IDLE).
     news: bool,
+    /// Konto, do którego należy połączenie (puste = nie do ponownego użycia).
+    key: String,
+    /// Połączenie zerwane albo w nieznanym stanie – nie wolno go użyć ponownie.
+    dead: bool,
+    /// Ostatnie użycie według zegara systemowego (w odróżnieniu od stopera liczy też czas uśpienia komputera).
+    used: std::time::SystemTime,
+}
+
+/// Otwarte połączenia czekające na następne polecenie z okna. Nieużywane przez `POOL_KEEP` są zamykane.
+fn pool() -> &'static std::sync::Mutex<Vec<Conn>> {
+    static P: std::sync::Mutex<Vec<Conn>> = std::sync::Mutex::new(Vec::new());
+    &P
+}
+const POOL_KEEP: Duration = Duration::from_secs(150);
+const POOL_PER_ACCOUNT: usize = 2;
+
+fn pool_take(key: &str) -> Option<Conn> {
+    let mut v = pool().lock().ok()?;
+    let i = v.iter().rposition(|c| c.key == key)?;
+    Some(v.remove(i))
+}
+
+/// Zamyka czekające połączenia konta (po zmianie hasła, serwera albo usunięciu konta).
+fn pool_forget(key: &str) {
+    if let Ok(mut v) = pool().lock() {
+        v.retain(|c| c.key != key);
+    }
+}
+
+fn pool_put(mut c: Conn) -> Option<Conn> {
+    c.used = std::time::SystemTime::now();
+    let Ok(mut v) = pool().lock() else { return Some(c) };
+    if v.iter().filter(|x| x.key == c.key).count() >= POOL_PER_ACCOUNT {
+        return Some(c);
+    }
+    v.push(c);
+    drop(v);
+    tokio::spawn(async {
+        tokio::time::sleep(POOL_KEEP + Duration::from_secs(1)).await;
+        let old: Vec<Conn> = match pool().lock() {
+            Ok(mut v) => {
+                let (old, keep) = std::mem::take(&mut *v).into_iter().partition(|c| c.unused_for() >= POOL_KEEP);
+                *v = keep;
+                old
+            }
+            Err(_) => return,
+        };
+        for mut c in old {
+            let _ = tokio::time::timeout(Duration::from_secs(5), c.cmd("LOGOUT")).await;
+        }
+    });
+    None
 }
 
 impl Conn {
+    fn new(r: impl AsyncRead + Send + Unpin + 'static, w: impl AsyncWrite + Send + Unpin + 'static) -> Conn {
+        Conn {
+            r: BufReader::new(Box::new(r)),
+            w: Box::new(w),
+            n: 0,
+            news: false,
+            key: String::new(),
+            dead: false,
+            used: std::time::SystemTime::now(),
+        }
+    }
+
+    /// Czas od ostatniego użycia; cofnięty zegar liczy się jak długa przerwa.
+    fn unused_for(&self) -> Duration {
+        self.used.elapsed().unwrap_or(Duration::MAX)
+    }
+
+    /// Czy czekające połączenie nadal działa. Zerwane widać od razu; po dłuższej przerwie pytamy serwer.
+    async fn alive(&mut self) -> bool {
+        match tokio::time::timeout(Duration::ZERO, self.r.fill_buf()).await {
+            Ok(Err(_)) => return false,
+            Ok(Ok(b)) if b.is_empty() || b.starts_with(b"* BYE") => return false,
+            _ => {}
+        }
+        self.unused_for() < Duration::from_secs(5)
+            || matches!(tokio::time::timeout(Duration::from_secs(4), self.cmd("NOOP")).await, Ok(Ok(r)) if r.ok)
+    }
+
     async fn read_resp(&mut self) -> Result<Resp, String> {
+        let r = self.read_resp_inner().await;
+        self.dead |= r.is_err();
+        r
+    }
+
+    async fn read_resp_inner(&mut self) -> Result<Resp, String> {
         let mut head = String::new();
         let mut lits: Vec<Vec<u8>> = Vec::new();
         loop {
@@ -147,8 +294,13 @@ impl Conn {
     }
 
     async fn send(&mut self, bytes: &[u8]) -> Result<(), String> {
-        tmo(IO_TIMEOUT, self.w.write_all(bytes), "Zapis do serwera").await?;
-        tmo(IO_TIMEOUT, self.w.flush(), "Zapis do serwera").await
+        let r = async {
+            tmo(IO_TIMEOUT, self.w.write_all(bytes), "Zapis do serwera").await?;
+            tmo(IO_TIMEOUT, self.w.flush(), "Zapis do serwera").await
+        }
+        .await;
+        self.dead |= r.is_err();
+        r
     }
 
     async fn collect(&mut self, tag: &str) -> Result<Reply, String> {
@@ -286,11 +438,17 @@ impl Conn {
         Ok(std::mem::take(&mut self.news) || news)
     }
 
-    /// Wylogowanie w tle: wynik polecenia jest już znany, więc ekran nie czeka na pożegnanie z serwerem.
-    async fn bye(mut self) {
-        tokio::spawn(async move {
-            let _ = tokio::time::timeout(Duration::from_secs(5), self.cmd("LOGOUT")).await;
-        });
+    /// Koniec polecenia z okna: połączenie czeka na następne. Zbędne albo zepsute jest zamykane w tle.
+    async fn bye(self) {
+        if self.dead {
+            return;
+        }
+        let rest = if self.key.is_empty() { Some(self) } else { pool_put(self) };
+        if let Some(mut c) = rest {
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(5), c.cmd("LOGOUT")).await;
+            });
+        }
     }
 
     async fn select(&mut self, folder: &str) -> Result<u32, String> {
@@ -301,38 +459,147 @@ impl Conn {
     }
 }
 
-async fn tls_connect(host: &str, port: u16) -> Result<TlsStream<TcpStream>, String> {
-    if !p::valid_host(host) {
-        return Err("Niepoprawna nazwa serwera.".to_string());
+async fn tcp_connect(host: &str, port: u16) -> Result<TcpStream, String> {
+    if !p::valid_host(host) || port == 0 {
+        return Err("Niepoprawna nazwa serwera lub port.".to_string());
     }
-    let tcp = match tokio::time::timeout(Duration::from_secs(15), TcpStream::connect((host, port))).await {
-        Ok(Ok(s)) => s,
-        Ok(Err(e)) => return Err(format!("Nie można połączyć z serwerem {host}: {e}")),
-        Err(_) => return Err(format!("Serwer {host} nie odpowiada.")),
-    };
-    let name = ServerName::try_from(host.to_string()).map_err(|_| "Niepoprawna nazwa serwera.".to_string())?;
-    TlsConnector::from(tls_config()?)
-        .connect(name, tcp)
-        .await
-        .map_err(|e| format!("Błąd bezpiecznego połączenia (TLS) z {host}: {e}"))
+    match tokio::time::timeout(Duration::from_secs(15), TcpStream::connect((host, port))).await {
+        Ok(Ok(s)) => Ok(s),
+        Ok(Err(e)) => Err(format!("Nie można połączyć z serwerem {host}: {e}")),
+        Err(_) => Err(format!("Serwer {host} nie odpowiada.")),
+    }
 }
 
+async fn tls_wrap(host: &str, tcp: TcpStream) -> Result<TlsStream<TcpStream>, String> {
+    let name = ServerName::try_from(host.to_string()).map_err(|_| "Niepoprawna nazwa serwera.".to_string())?;
+    tokio::time::timeout(Duration::from_secs(20), TlsConnector::from(tls_config()?).connect(name, tcp))
+        .await
+        .map_err(|_| format!("Błąd bezpiecznego połączenia (TLS) z {host}: przekroczono czas oczekiwania"))?
+        .map_err(|e| {
+            let hint = if e.to_string().contains("certificate") {
+                " Certyfikat serwera jest niezaufany albo wystawiony na inną nazwę – sprawdź adres serwera u dostawcy poczty."
+            } else {
+                ""
+            };
+            format!("Błąd bezpiecznego połączenia (TLS) z {host}: {e}.{hint}")
+        })
+}
+
+async fn tls_connect(host: &str, port: u16) -> Result<TlsStream<TcpStream>, String> {
+    tls_wrap(host, tcp_connect(host, port).await?).await
+}
+
+const NO_STARTTLS: &str = "Serwer nie pozwolił włączyć szyfrowania (STARTTLS). Bez szyfrowania RustMail się nie łączy.";
+
+/// STARTTLS: w jawnej części połączenia wysyłamy wyłącznie prośbę o szyfrowanie – nigdy loginu ani hasła.
+/// Dane dosłane przez kogoś po drodze przed rozpoczęciem szyfrowania przerywają połączenie (ochrona przed wstrzyknięciem).
+async fn starttls(host: &str, port: u16, for_smtp: bool) -> Result<TlsStream<TcpStream>, String> {
+    async fn line(r: &mut BufReader<TcpStream>) -> Result<String, String> {
+        let mut buf = Vec::new();
+        let n = tmo(Duration::from_secs(20), (&mut *r).take(4096).read_until(b'\n', &mut buf), "Odczyt z serwera").await?;
+        if n == 0 || buf.last() != Some(&b'\n') {
+            return Err("Serwer zamknął połączenie.".to_string());
+        }
+        Ok(String::from_utf8_lossy(&buf).trim_end().to_string())
+    }
+    /// Ostatnia linia odpowiedzi SMTP (wcześniejsze mają myślnik po kodzie).
+    async fn smtp(r: &mut BufReader<TcpStream>, code: u16) -> Result<(), String> {
+        for _ in 0..100 {
+            let l = line(r).await?;
+            match p::parse_smtp_line(&l) {
+                Some((c, true, _)) if c == code => {}
+                Some((c, false, _)) if c == code => return Ok(()),
+                _ => return Err(NO_STARTTLS.to_string()),
+            }
+        }
+        Err(NO_STARTTLS.to_string())
+    }
+    async fn say(r: &mut BufReader<TcpStream>, text: &[u8]) -> Result<(), String> {
+        tmo(Duration::from_secs(20), r.get_mut().write_all(text), "Zapis do serwera").await
+    }
+    let mut r = BufReader::new(tcp_connect(host, port).await?);
+    if for_smtp {
+        smtp(&mut r, 220).await?;
+        say(&mut r, b"EHLO rustmail.local\r\n").await?;
+        smtp(&mut r, 250).await?;
+        say(&mut r, b"STARTTLS\r\n").await?;
+        smtp(&mut r, 220).await?;
+    } else {
+        if !line(&mut r).await?.starts_with("* OK") {
+            return Err("Serwer nie odpowiedział jak serwer IMAP.".to_string());
+        }
+        say(&mut r, b"A0 STARTTLS\r\n").await?;
+        loop {
+            let l = line(&mut r).await?;
+            if l.starts_with("* ") {
+                continue;
+            }
+            if l.to_ascii_uppercase().starts_with("A0 OK") {
+                break;
+            }
+            return Err(NO_STARTTLS.to_string());
+        }
+    }
+    if !r.buffer().is_empty() {
+        return Err(NO_STARTTLS.to_string());
+    }
+    tls_wrap(host, r.into_inner()).await
+}
+
+async fn secure(host: &str, port: u16, sec: Sec, smtp: bool) -> Result<TlsStream<TcpStream>, String> {
+    match sec {
+        Sec::Tls => tls_connect(host, port).await,
+        Sec::Starttls => starttls(host, port, smtp).await,
+    }
+}
+
+fn plain_token(c: &Creds) -> String {
+    let mut v = vec![0u8];
+    v.extend_from_slice(c.user().as_bytes());
+    v.push(0);
+    v.extend_from_slice(c.password.as_bytes());
+    crate::compose::base64_encode(&v)
+}
+
+/// Połączenie z kontem: czekające z poprzedniego polecenia albo nowe.
 async fn open(c: &Creds) -> Result<Conn, String> {
-    let tls = tls_connect(&c.host, 993).await?;
-    let (r, w) = tokio::io::split(tls);
-    let mut conn = Conn { r: BufReader::new(Box::new(r)), w: Box::new(w), n: 0, news: false };
-    let greet = conn.read_resp().await?;
-    if !(greet.head.starts_with("* OK") || greet.head.starts_with("* PREAUTH")) {
-        return Err("Serwer nie odpowiedział jak serwer IMAP.".to_string());
+    while let Some(mut conn) = pool_take(&c.email) {
+        if conn.alive().await {
+            return Ok(conn);
+        }
     }
-    let login = format!("LOGIN {} {}", p::quote(&c.email)?, p::quote(&c.password)?);
-    let r = conn.cmd(&login).await?;
+    connect(c).await
+}
+
+async fn connect(c: &Creds) -> Result<Conn, String> {
+    let (r, w) = tokio::io::split(secure(&c.net.host, c.net.port, c.net.sec, false).await?);
+    let mut conn = Conn::new(r, w);
+    // Przy STARTTLS powitanie było jeszcze przed szyfrowaniem.
+    if c.net.sec == Sec::Tls {
+        let greet = conn.read_resp().await?;
+        if !(greet.head.starts_with("* OK") || greet.head.starts_with("* PREAUTH")) {
+            return Err("Serwer nie odpowiedział jak serwer IMAP.".to_string());
+        }
+    }
+    let r = match (p::quote(c.user()), p::quote(&c.password)) {
+        (Ok(u), Ok(pw)) => conn.cmd(&format!("LOGIN {u} {pw}")).await?,
+        // Polskie znaki w haśle: LOGIN ich nie przenosi, więc ten sam komplet danych idzie jako base64.
+        _ => {
+            conn.send(b"AUTH AUTHENTICATE PLAIN\r\n").await?;
+            let first = conn.read_resp().await?;
+            if first.head.starts_with('+') {
+                conn.send(format!("{}\r\n", plain_token(c)).as_bytes()).await?;
+                conn.collect("AUTH").await?
+            } else {
+                Reply { untagged: Vec::new(), ok: false, text: first.head }
+            }
+        }
+    };
     if !r.ok {
-        return Err(format!(
-            "Serwer odrzucił logowanie ({}). Sprawdź adres i hasło (w WP trzeba użyć hasła do aplikacji zewnętrznych) oraz czy w ustawieniach poczty włączono dostęp przez IMAP.",
-            short(&r.text)
-        ));
+        let hint = p::known_servers(&c.email).map(|k| k.3).unwrap_or("Niektóre serwery wymagają osobnego hasła do programów pocztowych i włączenia dostępu przez IMAP w ustawieniach poczty.");
+        return Err(format!("Serwer odrzucił logowanie ({}). Sprawdź adres, login i hasło. {hint}", short(&r.text)));
     }
+    conn.key = c.email.clone();
     Ok(conn)
 }
 
@@ -347,32 +614,136 @@ pub struct ImapAccount {
 
 #[tauri::command]
 pub fn imap_accounts() -> Result<Vec<ImapAccount>, String> {
-    Ok(all()?.into_iter().map(|c| ImapAccount { email: c.email, host: c.host }).collect())
+    Ok(all()?.into_iter().map(|c| ImapAccount { email: c.email, host: c.net.host }).collect())
+}
+
+/// Co wiadomo o dostawcy na podstawie samego adresu (bez sieci).
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Preset {
+    pub settings: Option<Settings>,
+    pub hint: Option<&'static str>,
+    /// Powód, dla którego tego konta nie da się dodać.
+    pub blocked: Option<&'static str>,
+}
+
+fn known_settings(email: &str) -> Option<Settings> {
+    p::known_servers(email).map(|(host, smtp, port, _)| Settings {
+        host: host.to_string(),
+        port: 993,
+        sec: Sec::Tls,
+        user: String::new(),
+        smtp_host: smtp.to_string(),
+        smtp_port: port,
+        smtp_sec: if port == 587 { Sec::Starttls } else { Sec::Tls },
+    })
 }
 
 #[tauri::command]
-pub async fn imap_login(email: String, password: String, host: String) -> Result<ImapAccount, String> {
-    let email = email.trim().to_string();
-    if !email.contains('@') || email.len() > 120 {
+pub fn imap_preset(email: String) -> Preset {
+    Preset { settings: known_settings(&email), hint: p::known_servers(&email).map(|k| k.3), blocked: p::unsupported(&email) }
+}
+
+/// Szuka serwerów własnej domeny pod typowymi nazwami (imap., mail., poczta.…). Liczą się tylko serwery z ważnym
+/// certyfikatem na tę nazwę. Hasło nie jest tu używane, a o domenę nie pytamy żadnej obcej usługi.
+#[tauri::command]
+pub async fn imap_detect(email: String) -> Result<Settings, String> {
+    if let Some(s) = known_settings(&email) {
+        return Ok(s);
+    }
+    let domain = email.rsplit('@').next().unwrap_or("").trim().to_ascii_lowercase();
+    if !p::valid_host(&domain) {
         return Err("Podaj poprawny adres e-mail.".to_string());
     }
-    let host = if host.trim().is_empty() {
-        p::default_host(&email).ok_or("Dla tej domeny nie znam serwera IMAP – wpisz jego adres w polu „Serwer IMAP”.")?.to_string()
-    } else {
-        host.trim().to_ascii_lowercase()
+    async fn first(hosts: Vec<String>, tries: &'static [(u16, Sec)], smtp: bool) -> Option<(String, u16, Sec)> {
+        for &(port, sec) in tries {
+            let jobs: Vec<_> = hosts
+                .iter()
+                .cloned()
+                .map(|h| {
+                    tokio::spawn(async move {
+                        tokio::time::timeout(Duration::from_secs(8), secure(&h, port, sec, smtp)).await.is_ok_and(|r| r.is_ok())
+                    })
+                })
+                .collect();
+            let mut hit = None;
+            for (h, j) in hosts.iter().zip(jobs) {
+                if j.await.unwrap_or(false) && hit.is_none() {
+                    hit = Some((h.clone(), port, sec));
+                }
+            }
+            if hit.is_some() {
+                return hit;
+            }
+        }
+        None
+    }
+    let (imap, smtp) = tokio::join!(
+        first(p::guess_hosts(&domain, &["imap", "mail", "poczta", ""]), &[(993, Sec::Tls), (143, Sec::Starttls)], false),
+        first(p::guess_hosts(&domain, &["smtp", "mail", "poczta", ""]), &[(465, Sec::Tls), (587, Sec::Starttls)], true),
+    );
+    let (host, port, sec) = imap.ok_or("Nie udało się znaleźć serwerów tej domeny. Wpisz je ręcznie – adresy podaje dostawca poczty.")?;
+    let (smtp_host, smtp_port, smtp_sec) = smtp.unwrap_or((String::new(), 465, Sec::Tls));
+    Ok(Settings { host, port, sec, user: String::new(), smtp_host, smtp_port, smtp_sec })
+}
+
+/// Serwery zapisanego konta (bez hasła) – do edycji.
+#[tauri::command]
+pub fn imap_settings(account: String) -> Result<Settings, String> {
+    let c = load(&account)?;
+    Ok(Settings { smtp_host: c.smtp_host(), ..c.net })
+}
+
+/// Dodaje konto albo zapisuje zmiany w istniejącym (puste hasło = bez zmiany). Zapis następuje dopiero po udanym
+/// zalogowaniu do serwera odbierania i wysyłania. `receive_only` pomija sprawdzenie wysyłania.
+#[tauri::command]
+pub async fn imap_login(email: String, password: String, settings: Option<Settings>, receive_only: bool) -> Result<ImapAccount, String> {
+    let email = email.trim().to_string();
+    if !email.contains('@') || email.len() > 120 || safe_addr(&email).is_err() {
+        return Err("Podaj poprawny adres e-mail.".to_string());
+    }
+    if let Some(why) = p::unsupported(&email) {
+        return Err(why.to_string());
+    }
+    let mut net = match settings.filter(|s| !s.host.trim().is_empty()) {
+        Some(s) => s,
+        None => imap_detect(email.clone()).await?,
     };
-    if !p::valid_host(&host) {
+    net.host = net.host.trim().to_ascii_lowercase();
+    net.smtp_host = net.smtp_host.trim().to_ascii_lowercase();
+    net.user = net.user.trim().to_string();
+    if !p::valid_host(&net.host) {
         return Err("Niepoprawna nazwa serwera IMAP.".to_string());
     }
-    if password.is_empty() {
-        return Err("Podaj hasło.".to_string());
+    if net.smtp_host.is_empty() && !receive_only {
+        return Err("Wpisz serwer SMTP (do wysyłania).".to_string());
     }
-    let creds = Creds { email: email.clone(), password, host: host.clone() };
-    let conn = open(&creds).await?;
-    conn.bye().await;
+    if !net.smtp_host.is_empty() && !p::valid_host(&net.smtp_host) {
+        return Err("Niepoprawna nazwa serwera SMTP.".to_string());
+    }
+    if net.user.len() > 200 || net.user.chars().any(char::is_control) {
+        return Err("Niepoprawny login.".to_string());
+    }
     let mut list = all()?;
-    list.retain(|c| !c.email.eq_ignore_ascii_case(&creds.email));
-    list.push(creds);
+    let old = list.iter().find(|c| c.email.eq_ignore_ascii_case(&email));
+    // Wielkość liter adresu zostaje taka, jak przy pierwszym dodaniu – używają jej klucze zapisanych danych.
+    let email = old.map(|c| c.email.clone()).unwrap_or(email);
+    let password = match (password.is_empty(), old) {
+        (false, _) => password,
+        (true, Some(c)) => c.password.clone(),
+        (true, None) => return Err("Podaj hasło.".to_string()),
+    };
+    let creds = Creds { email: email.clone(), password, net };
+    pool_forget(&email);
+    connect(&creds).await.map_err(|e| format!("Odbieranie (IMAP): {e}"))?.bye().await;
+    if !receive_only {
+        smtp_login(&creds).await.map_err(|e| format!("Wysyłanie (SMTP): {e}"))?.quit().await;
+    }
+    let host = creds.net.host.clone();
+    match list.iter_mut().find(|c| c.email == email) {
+        Some(c) => *c = creds,
+        None => list.push(creds),
+    }
     save_all(&list)?;
     Ok(ImapAccount { email, host })
 }
@@ -382,14 +753,16 @@ pub fn imap_logout(store: State<'_, Store>, account: String) -> Result<(), Strin
     let mut list = all()?;
     list.retain(|c| !c.email.eq_ignore_ascii_case(&account));
     save_all(&list)?;
+    pool_forget(&account);
     // Wiadomości czekające w kolejce tego konta nie zostają na dysku po wylogowaniu.
     let _ = store.purge_outbox(&outbox_key(&account));
     let _ = store.prio_purge(&format!("i:{account}:"));
     let _ = store.start_delete(&format!("i:{account}"));
+    let _ = store.mail_purge(&account);
     Ok(())
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Folder {
     pub name: String,
@@ -435,7 +808,37 @@ async fn dedupe_roles(conn: &mut Conn, out: &mut Vec<Folder>, flagged: &[String]
     }
 }
 
+type FolderCache = std::collections::HashMap<String, (std::time::Instant, Vec<Folder>)>;
+fn folder_cache() -> &'static std::sync::Mutex<FolderCache> {
+    static C: std::sync::OnceLock<std::sync::Mutex<FolderCache>> = std::sync::OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+fn forget_folders(key: &str) {
+    if let Ok(mut c) = folder_cache().lock() {
+        c.remove(key);
+    }
+}
+
+/// Lista folderów z ostatnich 10 minut (rzadko się zmienia), a bez niej prosto z serwera.
+async fn folders_of(conn: &mut Conn) -> Result<Vec<Folder>, String> {
+    if let Ok(c) = folder_cache().lock() {
+        if let Some((_, f)) = c.get(&conn.key).filter(|(t, _)| t.elapsed() < Duration::from_secs(600)) {
+            return Ok(f.clone());
+        }
+    }
+    list_folders(conn).await
+}
+
 async fn list_folders(conn: &mut Conn) -> Result<Vec<Folder>, String> {
+    let out = list_folders_inner(conn).await?;
+    if let (false, Ok(mut c)) = (conn.key.is_empty(), folder_cache().lock()) {
+        c.insert(conn.key.clone(), (std::time::Instant::now(), out.clone()));
+    }
+    Ok(out)
+}
+
+async fn list_folders_inner(conn: &mut Conn) -> Result<Vec<Folder>, String> {
     let r = conn.ok("LIST \"\" \"*\"").await?;
     let mut out: Vec<Folder> = Vec::new();
     // foldery, których rolę serwer podał wprost (atrybut specjalnego użytku) – mają pierwszeństwo przy dublach
@@ -468,16 +871,95 @@ async fn list_folders(conn: &mut Conn) -> Result<Vec<Folder>, String> {
     Ok(out)
 }
 
+// ---------- Tryb offline: kopie list i otwieranych wiadomości w zaszyfrowanej bazie ----------
+
+const OFF_FOLDERS: &str = "#foldery";
+
+/// Zapamiętuje wynik, gdy tryb offline jest włączony.
+fn off_save<T: Serialize>(store: &Store, account: &str, what: &str, v: &T) {
+    if store.enabled() {
+        if let Ok(j) = serde_json::to_string(v) {
+            let _ = store.off_put(account, what, &j);
+        }
+    }
+}
+
+/// Zapamiętany wynik – tylko przy braku połączenia i włączonym trybie offline.
+fn off_load<T: serde::de::DeserializeOwned>(store: &Store, account: &str, what: &str, err: &str) -> Option<T> {
+    if !p::is_connect_error(err) || !store.enabled() {
+        return None;
+    }
+    serde_json::from_str(&store.off_get(account, what)?).ok()
+}
+
 #[tauri::command]
-pub async fn imap_folders(account: String) -> Result<Vec<Folder>, String> {
+pub async fn imap_folders(store: State<'_, Store>, account: String) -> Result<Vec<Folder>, String> {
+    let creds = load(&account)?;
+    let res = async {
+        let mut conn = open(&creds).await?;
+        let res = list_folders(&mut conn).await;
+        conn.bye().await;
+        res
+    }
+    .await;
+    match res {
+        Ok(f) => {
+            off_save(&store, &account, OFF_FOLDERS, &f);
+            Ok(f)
+        }
+        Err(e) => off_load(&store, &account, OFF_FOLDERS, &e).ok_or(e),
+    }
+}
+
+/// Zakłada folder na serwerze (albo zwraca istniejący o tej nazwie).
+#[tauri::command]
+pub async fn imap_folder_create(account: String, name: String) -> Result<Folder, String> {
+    let name: String = name.chars().map(|c| if c.is_control() || "/\\.*%".contains(c) { ' ' } else { c }).collect();
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() || name.chars().count() > 60 {
+        return Err("Nazwa folderu musi mieć od 1 do 60 znaków.".to_string());
+    }
     let creds = load(&account)?;
     let mut conn = open(&creds).await?;
-    let res = list_folders(&mut conn).await;
+    let res = make_folder(&mut conn, &name).await;
     conn.bye().await;
     res
 }
 
-#[derive(Serialize)]
+async fn make_folder(conn: &mut Conn, name: &str) -> Result<Folder, String> {
+    let same = |f: &&Folder| f.label.rsplit(['/', '.']).next().unwrap_or("").to_lowercase() == name.to_lowercase();
+    if let Some(f) = list_folders(conn).await?.iter().find(same) {
+        return Ok(f.clone());
+    }
+    let enc = p::mutf7_encode(name);
+    // Część serwerów trzyma wszystkie foldery pod skrzynką odbiorczą.
+    let mut made = enc.clone();
+    if let Err(e) = conn.ok(&format!("CREATE {}", p::quote(&made)?)).await {
+        made = format!("INBOX.{enc}");
+        conn.ok(&format!("CREATE {}", p::quote(&made)?)).await.map_err(|_| e)?;
+    }
+    let _ = conn.cmd(&format!("SUBSCRIBE {}", p::quote(&made)?)).await;
+    list_folders(conn).await?.iter().find(same).cloned().ok_or_else(|| "Serwer nie utworzył folderu.".to_string())
+}
+
+/// Import z pliku: dopisuje wiadomość do folderu z jej oryginalną datą, jako przeczytaną.
+#[tauri::command]
+pub async fn imap_import(account: String, folder: String, data_base64: String) -> Result<(), String> {
+    use base64::Engine as _;
+    let raw = base64::engine::general_purpose::STANDARD.decode(data_base64.trim()).map_err(|_| "Niepoprawne dane wiadomości.".to_string())?;
+    let (h, _) = mailparse::parse_headers(&raw).map_err(|e| format!("To nie jest wiadomość e-mail: {e}"))?;
+    if h.get_first_value("From").is_none() && h.get_first_value("Subject").is_none() {
+        return Err("To nie jest wiadomość e-mail.".to_string());
+    }
+    let when = h.get_first_value("Date").and_then(|d| mailparse::dateparse(&d).ok()).filter(|s| *s > 0);
+    let creds = load(&account)?;
+    let mut conn = open(&creds).await?;
+    let res = append_msg(&mut conn, &folder, "\\Seen", when, &raw).await;
+    conn.bye().await;
+    res.map(|_| ())
+}
+
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
     pub uid: u32,
@@ -491,12 +973,15 @@ pub struct Row {
     pub thread_key: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
     pub rows: Vec<Row>,
     pub next: Option<u32>,
     pub total: u32,
+    /// Lista z pamięci tego urządzenia, bo nie ma połączenia (tryb offline).
+    #[serde(default)]
+    pub offline: bool,
 }
 
 fn clip(s: String, max: usize) -> String {
@@ -510,16 +995,37 @@ fn date_ms(v: Option<String>) -> i64 {
 #[tauri::command]
 pub async fn imap_list(store: State<'_, Store>, account: String, folder: String, offset: u32) -> Result<Page, String> {
     let creds = load(&account)?;
-    let mut conn = open(&creds).await?;
-    let res = list_inner(&mut conn, &folder, offset).await;
-    conn.bye().await;
-    // Odłożone wiadomości są ukryte do swojej pory.
-    let mut page = res?;
-    let hidden = store.imap_snooze_hidden(&account.to_ascii_lowercase(), &folder);
+    let res = async {
+        let mut conn = open(&creds).await?;
+        let res = list_inner(&mut conn, &folder, offset).await;
+        conn.bye().await;
+        res
+    }
+    .await;
+    let mut page = match res {
+        Ok(p) => {
+            if offset == 0 {
+                off_save(&store, &account, &folder, &p);
+            }
+            p
+        }
+        Err(e) if offset == 0 => off_page(&store, &account, &folder, &e).ok_or(e)?,
+        Err(e) => return Err(e),
+    };
+    hide_snoozed(&store, &account, &folder, &mut page);
+    Ok(page)
+}
+
+fn off_page(store: &Store, account: &str, folder: &str, err: &str) -> Option<Page> {
+    off_load::<Page>(store, account, folder, err).map(|p| Page { next: None, offline: true, ..p })
+}
+
+/// Odłożone wiadomości są ukryte do swojej pory.
+fn hide_snoozed(store: &Store, account: &str, folder: &str, page: &mut Page) {
+    let hidden = store.imap_snooze_hidden(&account.to_ascii_lowercase(), folder);
     if !hidden.is_empty() {
         page.rows.retain(|r| !hidden.contains(&r.uid));
     }
-    Ok(page)
 }
 
 #[derive(Serialize)]
@@ -535,23 +1041,35 @@ pub struct Start {
 #[tauri::command]
 pub async fn imap_start(store: State<'_, Store>, account: String) -> Result<Start, String> {
     let creds = load(&account)?;
-    let mut conn = open(&creds).await?;
+    let inbox_of = |folders: &[Folder]| folders.iter().find(|f| f.role == "inbox").or(folders.first()).map(|f| f.name.clone()).unwrap_or_default();
     let res = async {
-        let folders = list_folders(&mut conn).await?;
-        let folder = folders.iter().find(|f| f.role == "inbox").or(folders.first()).map(|f| f.name.clone()).unwrap_or_default();
-        let page = if folder.is_empty() {
-            Page { rows: Vec::new(), next: None, total: 0 }
-        } else {
-            list_inner(&mut conn, &folder, 0).await?
-        };
-        let counts = counts_of(&mut conn, &folders).await.unwrap_or_default();
-        Ok::<Start, String>(Start { folders, folder, page, counts })
+        let mut conn = open(&creds).await?;
+        let res = async {
+            let folders = list_folders(&mut conn).await?;
+            let folder = inbox_of(&folders);
+            let page = if folder.is_empty() { Page::default() } else { list_inner(&mut conn, &folder, 0).await? };
+            let counts = counts_of(&mut conn, &folders).await.unwrap_or_default();
+            Ok::<Start, String>(Start { folders, folder, page, counts })
+        }
+        .await;
+        conn.bye().await;
+        res
     }
     .await;
-    conn.bye().await;
-    let mut s = res?;
-    let hidden = store.imap_snooze_hidden(&account.to_ascii_lowercase(), &s.folder);
-    s.page.rows.retain(|r| !hidden.contains(&r.uid));
+    let mut s = match res {
+        Ok(s) => {
+            off_save(&store, &account, OFF_FOLDERS, &s.folders);
+            off_save(&store, &account, &s.folder, &s.page);
+            s
+        }
+        Err(e) => {
+            let folders: Vec<Folder> = off_load(&store, &account, OFF_FOLDERS, &e).ok_or_else(|| e.clone())?;
+            let folder = inbox_of(&folders);
+            let page = off_page(&store, &account, &folder, &e).ok_or(e)?;
+            Start { folders, folder, page, counts: Vec::new() }
+        }
+    };
+    hide_snoozed(&store, &account, &s.folder, &mut s.page);
     Ok(s)
 }
 
@@ -592,13 +1110,13 @@ async fn fetch_rows(conn: &mut Conn, prefix: &str) -> Result<Vec<Row>, String> {
 async fn list_inner(conn: &mut Conn, folder: &str, offset: u32) -> Result<Page, String> {
     let total = conn.select(folder).await?;
     if total == 0 || offset >= total {
-        return Ok(Page { rows: Vec::new(), next: None, total });
+        return Ok(Page { total, ..Default::default() });
     }
     let hi = total - offset;
     let lo = hi.saturating_sub(PAGE - 1).max(1);
     let rows = fetch_rows(conn, &format!("FETCH {lo}:{hi}")).await?;
     let next = if lo > 1 { Some(offset + PAGE) } else { None };
-    Ok(Page { rows, next, total })
+    Ok(Page { rows, next, total, offline: false })
 }
 
 /// Nagłówki Od/Do/DW ostatnich wiadomości z folderu (do książki adresów). Flag nie zmienia (PEEK).
@@ -627,7 +1145,7 @@ pub async fn harvest_account(account: &str, count: u32) -> Result<Vec<(String, (
     let creds = load(account)?;
     let mut conn = open(&creds).await?;
     let mut out = Vec::new();
-    let folders = list_folders(&mut conn).await.unwrap_or_default();
+    let folders = folders_of(&mut conn).await.unwrap_or_default();
     for f in folders.iter().filter(|f| f.role == "inbox" || f.role == "sent") {
         if let Ok(v) = harvest_folder(&mut conn, &f.name, count).await {
             out.extend(v.into_iter().map(|h| (f.role.clone(), h)));
@@ -638,12 +1156,23 @@ pub async fn harvest_account(account: &str, count: u32) -> Result<Vec<(String, (
 }
 
 #[tauri::command]
-pub async fn imap_search(account: String, folder: String, query: String) -> Result<Page, String> {
+pub async fn imap_search(store: State<'_, Store>, account: String, folder: String, query: String) -> Result<Page, String> {
     let creds = load(&account)?;
-    let mut conn = open(&creds).await?;
-    let res = search_inner(&mut conn, &folder, &query).await;
-    conn.bye().await;
-    res
+    let res = async {
+        let mut conn = open(&creds).await?;
+        let res = search_inner(&mut conn, &folder, &query).await;
+        conn.bye().await;
+        res
+    }
+    .await;
+    match res {
+        // Bez połączenia: szukanie w wiadomościach zapisanych na tym urządzeniu.
+        Err(e) if p::is_connect_error(&e) && store.enabled() => {
+            let rows: Vec<Row> = store.mail_search(&account, &folder, &query)?.iter().filter_map(|j| serde_json::from_str(j).ok()).collect();
+            Ok(Page { total: rows.len() as u32, rows, next: None, offline: true })
+        }
+        other => other,
+    }
 }
 
 async fn search_inner(conn: &mut Conn, folder: &str, query: &str) -> Result<Page, String> {
@@ -664,12 +1193,12 @@ async fn search_inner(conn: &mut Conn, folder: &str, query: &str) -> Result<Page
     uids.sort_unstable_by(|a, b| b.cmp(a));
     uids.truncate(50);
     if uids.is_empty() {
-        return Ok(Page { rows: Vec::new(), next: None, total: 0 });
+        return Ok(Page::default());
     }
     let set = uids.iter().map(|u| u.to_string()).collect::<Vec<_>>().join(",");
     let rows = fetch_rows(conn, &format!("UID FETCH {set}")).await?;
     let total = rows.len() as u32;
-    Ok(Page { rows, next: None, total })
+    Ok(Page { rows, total, ..Default::default() })
 }
 
 #[derive(Serialize)]
@@ -690,7 +1219,7 @@ pub async fn imap_counts(account: String) -> Result<Vec<Count>, String> {
 }
 
 async fn counts_inner(conn: &mut Conn) -> Result<Vec<Count>, String> {
-    let folders = list_folders(conn).await?;
+    let folders = folders_of(conn).await?;
     counts_of(conn, &folders).await
 }
 
@@ -710,7 +1239,7 @@ async fn counts_of(conn: &mut Conn, folders: &[Folder]) -> Result<Vec<Count>, St
     Ok(out)
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Att {
     pub id: String,
@@ -719,7 +1248,7 @@ pub struct Att {
     pub size: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Msg {
     pub uid: u32,
@@ -738,17 +1267,26 @@ pub struct Msg {
     pub starred: bool,
     /// Sposób wypisania się z listy mailingowej (nagłówek List-Unsubscribe).
     pub unsubscribe: Option<crate::mailinfo::Unsubscribe>,
-    /// Weryfikacja nadawcy przez serwer (obecnie tylko Poczta WP): verified | failed | unknown.
+    /// Weryfikacja nadawcy przez serwer (Poczta WP i serwery Google): verified | failed | unknown.
     pub auth: String,
-    /// Lokalna ocena ryzyka phishingu (te same reguły co w Gmailu).
-    pub risk: crate::gmail::Risk,
+    /// Kto weryfikował: wp | google | pusty.
+    #[serde(default)]
+    pub verifier: String,
+    /// Pełny wynik weryfikacji – tylko do oceny ryzyka.
+    #[serde(skip)]
+    pub checks: crate::phishing::AuthResults,
+    /// Lokalna ocena ryzyka phishingu.
+    pub risk: crate::mailtext::Risk,
+    /// Kopia z tego urządzenia, bo nie ma połączenia (tryb offline).
+    #[serde(default)]
+    pub offline: bool,
     /// Klucz do oznaczenia wiadomości jako bezpiecznej („fałszywy alarm”) i czy już ją tak oznaczono.
     pub safe_key: String,
     pub dismissed: bool,
 }
 
 /// Klucz „bezpiecznej” wiadomości IMAP: skrót konta i Message-ID (stały po przeniesieniu między folderami),
-/// a gdy go brak – folderu i numeru UID. Same litery i cyfry, jak identyfikatory wątków Gmaila.
+/// a gdy go brak – folderu i numeru UID. Same litery i cyfry.
 fn safe_key(account: &str, folder: &str, uid: u32, message_id: &str) -> String {
     use sha2::{Digest, Sha256};
     let src = if message_id.trim().is_empty() {
@@ -761,15 +1299,14 @@ fn safe_key(account: &str, folder: &str, uid: u32, message_id: &str) -> String {
     format!("w{}", &hex[..40])
 }
 
-/// Ocena phishingu dla wiadomości IMAP. Wynik weryfikacji WP (podpis DKIM domeny nadawcy) zastępuje
-/// wynik DMARC, którego serwer IMAP nie podaje.
-fn assess_imap(m: &Msg, rules: &crate::blocklist::Rules) -> crate::gmail::Risk {
+/// Ocena phishingu. Wynik weryfikacji WP (podpis DKIM domeny nadawcy) zastępuje wynik DMARC, którego ten serwer nie podaje.
+fn assess_imap(m: &Msg, rules: &crate::blocklist::Rules) -> crate::mailtext::Risk {
     let addr = p::bare_addr(&m.from).to_ascii_lowercase();
     let name = p::display_name(&m.from);
-    let auth = match m.auth.as_str() {
-        "verified" => crate::phishing::AuthResults { spf: None, dkim: Some("pass".into()), dmarc: Some("pass".into()) },
-        "failed" => crate::phishing::AuthResults { spf: None, dkim: Some("fail".into()), dmarc: None },
-        _ => crate::phishing::AuthResults::default(),
+    let auth = match (m.verifier.as_str(), m.auth.as_str()) {
+        ("wp", "verified") => crate::phishing::AuthResults { spf: None, dkim: Some("pass".into()), dmarc: Some("pass".into()) },
+        ("wp", "failed") => crate::phishing::AuthResults { spf: None, dkim: Some("fail".into()), dmarc: None },
+        _ => m.checks.clone(),
     };
     let text: String = m.text.chars().take(100_000).collect();
     let html: String = m.html.chars().take(400_000).collect();
@@ -828,17 +1365,7 @@ pub async fn imap_download(
     index: u32,
     name: String,
 ) -> Result<crate::commands::SavedFile, String> {
-    if uid == 0 {
-        return Err("Niepoprawny numer wiadomości.".to_string());
-    }
-    let creds = load(&account)?;
-    let mut conn = open(&creds).await?;
-    let res = fetch_raw(&mut conn, &folder, uid).await;
-    conn.bye().await;
-    let raw = res?;
-    let mail = mailparse::parse_mail(&raw).map_err(|e| format!("Nie udało się odczytać wiadomości: {e}"))?;
-    let mut counter = 0usize;
-    let bytes = find_att(&mail, &mut counter, index as usize).ok_or("Nie znaleziono załącznika w tej wiadomości.")?;
+    let bytes = attachment_bytes(&account, &folder, uid, index).await?;
     crate::commands::save_scanned(&app, &name, &bytes).await
 }
 
@@ -850,23 +1377,22 @@ pub async fn imap_preview(
     uid: u32,
     index: u32,
 ) -> Result<crate::commands::Preview, String> {
-    if uid == 0 {
-        return Err("Niepoprawny numer wiadomości.".to_string());
-    }
-    let creds = load(&account)?;
-    let mut conn = open(&creds).await?;
-    let res = fetch_raw(&mut conn, &folder, uid).await;
-    conn.bye().await;
-    let raw = res?;
-    let mail = mailparse::parse_mail(&raw).map_err(|e| format!("Nie udało się odczytać wiadomości: {e}"))?;
-    let mut counter = 0usize;
-    let bytes = find_att(&mail, &mut counter, index as usize).ok_or("Nie znaleziono załącznika w tej wiadomości.")?;
+    let bytes = attachment_bytes(&account, &folder, uid, index).await?;
     crate::commands::preview_bytes(&app, &bytes).await
 }
 
-/// Reguły dla starszych wiadomości IMAP: pierwsza strona skrzynki odbiorczej każdego konta.
-pub(crate) async fn apply_rules_all(
-    app: &tauri::AppHandle,
+/// Stosuje reguły do wiadomości, które już są w skrzynkach. Przy `dry_run` tylko liczy, nic nie zmienia.
+#[tauri::command]
+pub async fn rules_apply(store: State<'_, Store>, dry_run: bool) -> Result<crate::commands::ApplyReport, String> {
+    let rules = store.rules_list().unwrap_or_default();
+    if rules.is_empty() {
+        return Ok(Default::default());
+    }
+    Ok(apply_rules_all(&store, &rules, dry_run).await)
+}
+
+/// Reguły dla starszych wiadomości: ostatnie 100 skrzynki odbiorczej każdego konta.
+async fn apply_rules_all(
     store: &Store,
     rules: &[crate::rules::Rule],
     dry_run: bool,
@@ -876,19 +1402,26 @@ pub(crate) async fn apply_rules_all(
         Ok(a) => a,
         Err(_) => return rep,
     };
-    let _ = app;
     for creds in accounts {
         let mut conn = match open(&creds).await {
             Ok(c) => c,
             Err(_) => continue,
         };
-        let inbox = match list_folders(&mut conn).await {
+        let inbox = match folders_of(&mut conn).await {
             Ok(f) => f.iter().find(|f| f.role == "inbox").map(|f| f.name.clone()).unwrap_or_else(|| "INBOX".to_string()),
             Err(_) => "INBOX".to_string(),
         };
-        if let Ok(page) = list_inner(&mut conn, &inbox, 0).await {
-            rep.checked += page.rows.len();
-            for r in &page.rows {
+        let mut rows: Vec<Row> = Vec::new();
+        for i in 0..4 {
+            let Ok(page) = list_inner(&mut conn, &inbox, i * PAGE).await else { break };
+            rows.extend(page.rows);
+            if page.next.is_none() {
+                break;
+            }
+        }
+        {
+            rep.checked += rows.len();
+            for r in &rows {
                 let acts: Vec<&str> = crate::rules::actions_for(rules, &r.from, &r.subject)
                     .into_iter()
                     .filter(|a| *a != "read" || r.unread)
@@ -967,16 +1500,40 @@ async fn search_att_inner(conn: &mut Conn, folder: &str, needle: &str) -> Result
         if started.elapsed() > ATT_SEARCH_BUDGET {
             break;
         }
-        let Ok(raw) = fetch_raw(conn, folder, r.uid).await else { continue };
-        if let Ok(mail) = mailparse::parse_mail(&raw) {
-            if attachments_contain(&mail, needle) {
-                hits.push(r.uid);
-            }
+        if att_search_one(conn, folder, r.uid, needle).await {
+            hits.push(r.uid);
         }
     }
+    trim_memory();
     let rows: Vec<Row> = page.rows.into_iter().filter(|r| hits.contains(&r.uid)).collect();
     let total = rows.len() as u32;
-    Ok(Page { rows, next: None, total })
+    Ok(Page { rows, total, ..Default::default() })
+}
+
+/// Pobiera tylko tekstowe załączniki wiadomości i szuka w nich frazy.
+async fn att_search_one(conn: &mut Conn, folder: &str, uid: u32, needle: &str) -> bool {
+    if let Some((_, parts)) = structure(conn, uid).await {
+        let parts: Vec<&Leaf> = parts.iter().filter(|l| l.named && l.size <= ATT_SEARCH_MAX_BYTES).collect();
+        if parts.is_empty() {
+            return false;
+        }
+        let names: Vec<String> = parts.iter().map(|l| format!("{}.MIME", l.path)).collect();
+        if let Some(heads) = sections(conn, uid, &names).await {
+            for (leaf, head) in parts.iter().zip(heads) {
+                let wanted = mailparse::parse_mail(&head).is_ok_and(|m| att_name(&m).is_some_and(|n| is_text_attachment(&n, &m.ctype.mimetype)));
+                if !wanted {
+                    continue;
+                }
+                let Some(mut b) = sections(conn, uid, std::slice::from_ref(&leaf.path)).await else { continue };
+                if mailparse::parse_mail(&[head, b.remove(0)].concat()).is_ok_and(|m| attachments_contain(&m, needle)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+    let Ok(raw) = fetch_raw(conn, folder, uid).await else { return false };
+    mailparse::parse_mail(&raw).is_ok_and(|m| attachments_contain(&m, needle))
 }
 
 async fn fetch_raw(conn: &mut Conn, folder: &str, uid: u32) -> Result<Vec<u8>, String> {
@@ -992,44 +1549,24 @@ async fn fetch_raw(conn: &mut Conn, folder: &str, uid: u32) -> Result<Vec<u8>, S
     Err("Nie znaleziono wiadomości (mogła zostać usunięta).".to_string())
 }
 
-/// Początek treści wiadomości do lokalnej oceny spamu: pierwsze ~30 KB, bez zmiany flag (PEEK).
 /// Podgląd PDF z załącznika wiadomości IMAP.
 #[tauri::command]
 pub async fn imap_preview_pdf(app: tauri::AppHandle, account: String, folder: String, uid: u32, index: u32) -> Result<crate::pdfview::PdfPreview, String> {
-    if uid == 0 {
-        return Err("Niepoprawny numer wiadomości.".to_string());
-    }
-    let creds = load(&account)?;
-    let mut conn = open(&creds).await?;
-    let res = fetch_raw(&mut conn, &folder, uid).await;
-    conn.bye().await;
-    let raw = res?;
-    let mail = mailparse::parse_mail(&raw).map_err(|e| format!("Nie udało się odczytać wiadomości: {e}"))?;
-    let mut counter = 0usize;
-    let bytes = find_att(&mail, &mut counter, index as usize).ok_or("Nie znaleziono załącznika w tej wiadomości.")?;
+    let bytes = attachment_bytes(&account, &folder, uid, index).await?;
     crate::pdfview::preview(&app, &bytes).await
 }
 
 /// Zaproszenie z kalendarza (.ics) z wiadomości IMAP jako tekst.
 #[tauri::command]
 pub async fn imap_ics(account: String, folder: String, uid: u32, index: u32) -> Result<String, String> {
-    if uid == 0 {
-        return Err("Niepoprawny numer wiadomości.".to_string());
-    }
-    let creds = load(&account)?;
-    let mut conn = open(&creds).await?;
-    let res = fetch_raw(&mut conn, &folder, uid).await;
-    conn.bye().await;
-    let raw = res?;
-    let mail = mailparse::parse_mail(&raw).map_err(|e| format!("Nie udało się odczytać wiadomości: {e}"))?;
-    let mut counter = 0usize;
-    let bytes = find_att(&mail, &mut counter, index as usize).ok_or("Nie znaleziono załącznika w tej wiadomości.")?;
+    let bytes = attachment_bytes(&account, &folder, uid, index).await?;
     crate::commands::ics_text(&bytes)
 }
 
-async fn fetch_preview(conn: &mut Conn, folder: &str, uid: u32) -> Result<spam_io::ImapDetail, String> {
+/// Początek treści wiadomości do lokalnej oceny spamu, bez zmiany flag (PEEK).
+async fn fetch_preview(conn: &mut Conn, folder: &str, uid: u32, bytes: usize) -> Result<spam_io::ImapDetail, String> {
     conn.select(folder).await?;
-    let r = conn.ok(&format!("UID FETCH {uid} (BODY.PEEK[]<0.{PREVIEW_BYTES}>)")).await?;
+    let r = conn.ok(&format!("UID FETCH {uid} (BODY.PEEK[]<0.{bytes}>)")).await?;
     let raw = r
         .untagged
         .iter()
@@ -1040,7 +1577,7 @@ async fn fetch_preview(conn: &mut Conn, folder: &str, uid: u32) -> Result<spam_i
     let (mut text, mut html, mut atts) = (String::new(), String::new(), Vec::new());
     walk(&mail, &mut text, &mut html, &mut atts);
     if text.trim().is_empty() && !html.is_empty() {
-        text = crate::gmail::strip_html(&html);
+        text = crate::mailtext::strip_html(&html);
     }
     Ok(spam_io::ImapDetail {
         text: text.chars().take(3000).collect(),
@@ -1082,101 +1619,247 @@ pub(crate) async fn raw_message(account: &str, folder: &str, uid: u32) -> Result
     res
 }
 
-/// Zawartość załącznika o danym numerze (np. klucza OpenPGP do zaimportowania).
+/// Zawartość załącznika o danym numerze: z serwera przychodzi tylko ten załącznik, bez reszty wiadomości.
 pub(crate) async fn attachment_bytes(account: &str, folder: &str, uid: u32, index: u32) -> Result<Vec<u8>, String> {
-    let raw = raw_message(account, folder, uid).await?;
+    if uid == 0 {
+        return Err("Niepoprawny numer wiadomości.".to_string());
+    }
+    let creds = load(account)?;
+    let mut conn = open(&creds).await?;
+    let res = attachment_inner(&mut conn, folder, uid, index as usize).await;
+    conn.bye().await;
+    let out = res?.ok_or_else(|| "Nie znaleziono załącznika w tej wiadomości.".to_string());
+    trim_memory();
+    out
+}
+
+async fn attachment_inner(conn: &mut Conn, folder: &str, uid: u32, index: usize) -> Result<Option<Vec<u8>>, String> {
+    conn.select(folder).await?;
+    if let Some((_, parts)) = structure(conn, uid).await {
+        let names: Vec<String> = parts.iter().map(|l| format!("{}.MIME", l.path)).collect();
+        if let Some(heads) = sections(conn, uid, &names).await {
+            let hit = parts.iter().zip(&heads).filter(|(_, h)| mailparse::parse_mail(h).is_ok_and(|m| att_name(&m).is_some())).nth(index);
+            let Some((leaf, head)) = hit else { return Ok(None) };
+            if let Some(mut b) = sections(conn, uid, std::slice::from_ref(&leaf.path)).await {
+                let whole = [head.as_slice(), &b.remove(0)].concat();
+                return Ok(mailparse::parse_mail(&whole).ok().and_then(|m| m.get_body_raw().ok()));
+            }
+        }
+    }
+    let raw = fetch_raw(conn, folder, uid).await?;
     let mail = mailparse::parse_mail(&raw).map_err(|e| format!("Nie udało się odczytać wiadomości: {e}"))?;
-    let mut counter = 0usize;
-    find_att(&mail, &mut counter, index as usize).ok_or_else(|| "Nie znaleziono załącznika w tej wiadomości.".to_string())
+    Ok(find_att(&mail, &mut 0, index))
+}
+
+// ---------- Pobieranie bez załączników ----------
+
+/// Mniejsze wiadomości szybciej pobrać w całości niż pytać o ich budowę.
+const WHOLE_MAX: usize = 120_000;
+
+/// Rozmiar i części wiadomości. `None` = trzeba pobrać całość (mała, podpisana, zaszyfrowana albo nietypowa).
+async fn structure(conn: &mut Conn, uid: u32) -> Option<(Vec<String>, Vec<Leaf>)> {
+    let r = conn.cmd(&format!("UID FETCH {uid} (UID FLAGS RFC822.SIZE BODYSTRUCTURE)")).await.ok().filter(|r| r.ok)?;
+    let items = r.untagged.iter().filter_map(|u| body::fetch_items(&u.head, &u.lits)).find(|i| i.iter().any(|(k, _)| k == "BODYSTRUCTURE"))?;
+    let get = |name: &str| items.iter().find(|(k, _)| k == name).map(|(_, v)| v);
+    if get("RFC822.SIZE")?.size()? <= WHOLE_MAX {
+        return None;
+    }
+    Some((get("FLAGS")?.words(), body::leaves(get("BODYSTRUCTURE")?)?))
+}
+
+/// Wskazane fragmenty wiadomości (np. `HEADER`, `1.MIME`, `2`) w tej samej kolejności. `None`, gdy czegoś brakuje.
+async fn sections(conn: &mut Conn, uid: u32, names: &[String]) -> Option<Vec<Vec<u8>>> {
+    let list = names.iter().map(|n| format!("BODY.PEEK[{n}]")).collect::<Vec<_>>().join(" ");
+    let r = conn.cmd(&format!("UID FETCH {uid} ({list})")).await.ok().filter(|r| r.ok)?;
+    let mut got: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
+    for u in &r.untagged {
+        for (k, v) in body::fetch_items(&u.head, &u.lits).into_iter().flatten() {
+            got.insert(k, v.bytes());
+        }
+    }
+    names.iter().map(|n| got.remove(&format!("BODY[{n}]"))).collect()
+}
+
+struct Fetched {
+    flags: Vec<String>,
+    header: Vec<u8>,
+    text: String,
+    html: String,
+    atts: Vec<Att>,
+}
+
+/// Nagłówki, treść i spis załączników bez pobierania samych załączników.
+async fn fetch_light(conn: &mut Conn, uid: u32) -> Option<Fetched> {
+    const TEXT_MAX: usize = 4 * 1024 * 1024;
+    let (flags, parts) = structure(conn, uid).await?;
+    let is_text = |l: &Leaf| l.mime == "text/plain" || l.mime == "text/html";
+    let bodies: Vec<String> = parts.iter().filter(|l| is_text(l) && !l.named && l.size <= TEXT_MAX).take(6).map(|l| l.path.clone()).collect();
+    let mut names = vec!["HEADER".to_string()];
+    names.extend(parts.iter().map(|l| format!("{}.MIME", l.path)));
+    names.extend(bodies.iter().cloned());
+    let mut got = sections(conn, uid, &names).await?.into_iter();
+    let header = got.next()?;
+    let heads: Vec<Vec<u8>> = got.by_ref().take(parts.len()).collect();
+    let mut have: std::collections::HashMap<String, Vec<u8>> = bodies.into_iter().zip(got).collect();
+    let mut f = Fetched { flags, header, text: String::new(), html: String::new(), atts: Vec::new() };
+    for (leaf, head) in parts.iter().zip(heads) {
+        // Te same zasady co w `walk`, tylko treść dokładamy do nagłówków części.
+        let (name, mime) = {
+            let m = mailparse::parse_mail(&head).ok()?;
+            (att_name(&m), m.ctype.mimetype.to_ascii_lowercase())
+        };
+        if let Some(n) = name {
+            f.atts.push(Att { id: f.atts.len().to_string(), name: clip(n, 150), mime, size: leaf.size });
+            continue;
+        }
+        let slot = match mime.as_str() {
+            "text/plain" if f.text.is_empty() => &mut f.text,
+            "text/html" if f.html.is_empty() => &mut f.html,
+            _ => continue,
+        };
+        let b = match have.remove(&leaf.path) {
+            Some(b) => b,
+            None => sections(conn, uid, std::slice::from_ref(&leaf.path)).await?.remove(0),
+        };
+        *slot = mailparse::parse_mail(&[head, b].concat()).ok()?.get_body().unwrap_or_default();
+    }
+    Some(f)
+}
+
+async fn fetch_whole(conn: &mut Conn, uid: u32) -> Result<Fetched, String> {
+    let r = conn.ok(&format!("UID FETCH {uid} (FLAGS BODY.PEEK[])")).await?;
+    let (flags, raw) = r
+        .untagged
+        .iter()
+        .find_map(|u| p::parse_fetch(&u.head).zip(u.lits.first()))
+        .ok_or("Nie znaleziono wiadomości (mogła zostać usunięta).")?;
+    let mail = mailparse::parse_mail(raw).map_err(|e| format!("Nie udało się odczytać wiadomości: {e}"))?;
+    let mut f = Fetched { flags: flags.flags, header: Vec::new(), text: String::new(), html: String::new(), atts: Vec::new() };
+    walk(&mail, &mut f.text, &mut f.html, &mut f.atts);
+    f.header = raw[..mailparse::parse_headers(raw).map(|(_, n)| n).unwrap_or(raw.len())].to_vec();
+    Ok(f)
+}
+
+/// Po dużej wiadomości lub załączniku oddaje systemowi zwolnioną pamięć (Linux z glibc; Android robi to sam).
+pub(crate) fn trim_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: funkcja glibc bez wymagań wobec wywołującego.
+        unsafe {
+            malloc_trim(0);
+        }
+    }
 }
 
 /// Źródło wiadomości (nagłówki i całość) – bez oznaczania jako przeczytanej.
 #[tauri::command]
 pub async fn imap_source(account: String, folder: String, uid: u32) -> Result<crate::mailinfo::Source, String> {
-    if uid == 0 {
-        return Err("Niepoprawny numer wiadomości.".to_string());
-    }
-    let creds = load(&account)?;
-    let mut conn = open(&creds).await?;
-    let res = fetch_raw(&mut conn, &folder, uid).await;
-    conn.bye().await;
-    Ok(crate::mailinfo::source_of(&res?))
+    Ok(crate::mailinfo::source_of(&raw_message(&account, &folder, uid).await?))
 }
 
 #[tauri::command]
-pub async fn imap_get(app: tauri::AppHandle, account: String, folder: String, uid: u32) -> Result<Msg, String> {
+pub async fn imap_get(app: tauri::AppHandle, store: State<'_, Store>, account: String, folder: String, uid: u32) -> Result<Msg, String> {
     if uid == 0 {
         return Err("Niepoprawny numer wiadomości.".to_string());
     }
     let creds = load(&account)?;
-    let mut conn = open(&creds).await?;
-    let res = get_inner(&mut conn, &folder, uid).await;
-    conn.bye().await;
-    // Nagłówkowi X-WP-DKIM-Status ufamy tylko na serwerze WP – gdzie indziej mógł go dopisać nadawca.
-    res.map(|mut m| {
-        if !crate::mailinfo::is_wp_host(&creds.host) {
-            m.auth = "unknown".to_string();
+    let res = async {
+        let mut conn = open(&creds).await?;
+        let res = get_inner(&mut conn, &creds, &folder, uid).await;
+        conn.bye().await;
+        res
+    }
+    .await;
+    let mut m = match res {
+        Ok(m) => m,
+        Err(e) if p::is_connect_error(&e) && store.enabled() => {
+            let j = store.mail_get(&account, &folder, uid).ok_or("Brak połączenia, a tej wiadomości nie ma w pamięci tego urządzenia.")?;
+            Msg { offline: true, ..serde_json::from_str(&j).map_err(|e| e.to_string())? }
         }
+        Err(e) => return Err(e),
+    };
+    if let Ok((safe, rules)) = spam_io::filters_data(&app) {
+        m.safe_key = safe_key(&account, &folder, uid, &m.message_id);
+        m.dismissed = safe.contains(&m.safe_key);
         // Wiadomości wysłane przez użytkownika nie są oceniane.
-        let mine = p::bare_addr(&m.from).eq_ignore_ascii_case(&account);
-        if let Ok((safe, rules)) = spam_io::filters_data(&app) {
-            m.safe_key = safe_key(&account, &folder, uid, &m.message_id);
-            m.dismissed = safe.contains(&m.safe_key);
-            if !mine {
-                m.risk = assess_imap(&m, &rules);
-            }
-        }
-        m
-    })
-}
-
-async fn get_inner(conn: &mut Conn, folder: &str, uid: u32) -> Result<Msg, String> {
-    conn.select(folder).await?;
-    let r = conn.ok(&format!("UID FETCH {uid} (FLAGS BODY.PEEK[])")).await?;
-    let mut found: Option<(Vec<String>, Vec<u8>)> = None;
-    for u in &r.untagged {
-        if let Some(info) = p::parse_fetch(&u.head) {
-            if let Some(raw) = u.lits.first() {
-                found = Some((info.flags, raw.clone()));
-                break;
-            }
+        if !m.offline && !p::bare_addr(&m.from).eq_ignore_ascii_case(&account) {
+            m.risk = assess_imap(&m, &rules);
         }
     }
-    let (flags, raw) = found.ok_or("Nie znaleziono wiadomości (mogła zostać usunięta).")?;
-    let mail = mailparse::parse_mail(&raw).map_err(|e| format!("Nie udało się odczytać wiadomości: {e}"))?;
-    let (mut text, mut html, mut atts) = (String::new(), String::new(), Vec::new());
-    walk(&mail, &mut text, &mut html, &mut atts);
-    let h = &mail.headers;
+    if !m.offline && store.enabled() {
+        let row = Row {
+            uid,
+            from: m.from.clone(),
+            subject: m.subject.clone(),
+            date_ms: m.date_ms,
+            unread: false,
+            starred: m.starred,
+            thread_key: p::thread_key(Some(&m.references), None, Some(&m.message_id), &m.subject),
+        };
+        if let (Ok(r), Ok(j)) = (serde_json::to_string(&row), serde_json::to_string(&m)) {
+            let plain = if m.text.trim().is_empty() { crate::mailtext::strip_html(&m.html) } else { m.text.clone() };
+            let _ = store.mail_put(&account, &folder, uid, m.date_ms, &r, &j, &format!("{} {} {} {plain}", m.subject, m.from, m.to));
+        }
+    }
+    trim_memory();
+    Ok(m)
+}
+
+async fn get_inner(conn: &mut Conn, creds: &Creds, folder: &str, uid: u32) -> Result<Msg, String> {
+    conn.select(folder).await?;
+    let f = match fetch_light(conn, uid).await {
+        Some(f) => f,
+        None => fetch_whole(conn, uid).await?,
+    };
+    let (h, _) = mailparse::parse_headers(&f.header).map_err(|e| format!("Nie udało się odczytać wiadomości: {e}"))?;
+    let val = |n: &str, max: usize| clip(h.get_first_value(n).unwrap_or_default(), max);
+    // Wynikom weryfikacji ufamy tylko na serwerach, które same je dopisują – gdzie indziej mógł to zrobić nadawca.
+    let (mut verifier, mut auth, mut checks) = ("", "unknown", crate::phishing::AuthResults::default());
+    if crate::mailinfo::is_wp_host(&creds.net.host) {
+        let from = h.get_first_value("From").unwrap_or_default();
+        let from_email = crate::contacts::parse_list(&from).into_iter().next().map(|a| a.email).unwrap_or_default();
+        verifier = "wp";
+        auth = crate::mailinfo::wp_dkim_verdict(&h.get_all_values("X-WP-DKIM-Status"), &from_email);
+    } else if creds.is_google() {
+        // Tylko najwyższy nagłówek: dopisał go Google przy odbiorze, niższe mogły przyjść z wiadomością.
+        checks = crate::phishing::parse_auth_results(&[&h.get_first_value("Authentication-Results").unwrap_or_default()]);
+        verifier = "google";
+        auth = crate::mailinfo::auth_verdict(checks.dmarc.as_deref());
+    }
     let msg = Msg {
         uid,
-        from: clip(h.get_first_value("From").unwrap_or_default(), 200),
-        to: clip(h.get_first_value("To").unwrap_or_default(), 500),
-        cc: clip(h.get_first_value("Cc").unwrap_or_default(), 500),
-        subject: clip(h.get_first_value("Subject").unwrap_or_default(), 300),
+        from: val("From", 200),
+        to: val("To", 500),
+        cc: val("Cc", 500),
+        subject: val("Subject", 300),
         date_ms: date_ms(h.get_first_value("Date")),
-        message_id: clip(h.get_first_value("Message-ID").unwrap_or_default(), 300),
-        references: clip(h.get_first_value("References").unwrap_or_default(), 2000),
-        reply_to: clip(h.get_first_value("Reply-To").unwrap_or_default(), 300),
-        text: text.chars().take(500_000).collect(),
-        html: html.chars().take(1_500_000).collect(),
-        attachments: atts,
-        unread: !flags.iter().any(|f| f.eq_ignore_ascii_case("\\Seen")),
-        starred: flags.iter().any(|f| f.eq_ignore_ascii_case("\\Flagged")),
+        message_id: val("Message-ID", 300),
+        references: val("References", 2000),
+        reply_to: val("Reply-To", 300),
+        text: f.text.chars().take(500_000).collect(),
+        html: f.html.chars().take(1_500_000).collect(),
+        attachments: f.atts,
+        unread: !f.flags.iter().any(|f| f.eq_ignore_ascii_case("\\Seen")),
+        starred: f.flags.iter().any(|f| f.eq_ignore_ascii_case("\\Flagged")),
         unsubscribe: crate::mailinfo::parse_list_unsubscribe(
             &h.get_first_value("List-Unsubscribe").unwrap_or_default(),
             &h.get_first_value("List-Unsubscribe-Post").unwrap_or_default(),
         ),
-        auth: {
-            let from = h.get_first_value("From").unwrap_or_default();
-            let from_email = crate::contacts::parse_list(&from).into_iter().next().map(|a| a.email).unwrap_or_default();
-            crate::mailinfo::wp_dkim_verdict(&h.get_all_values("X-WP-DKIM-Status"), &from_email).to_string()
-        },
-        risk: crate::gmail::Risk { level: "none".to_string(), score: 0, reasons: vec![] },
+        auth: auth.to_string(),
+        verifier: verifier.to_string(),
+        checks,
+        risk: crate::mailtext::Risk { level: "none".to_string(), score: 0, reasons: vec![] },
+        offline: false,
         safe_key: String::new(),
         dismissed: false,
     };
     // Oznaczamy jako przeczytaną (nieudane oznaczenie nie przeszkadza w czytaniu).
-    let _ = conn.cmd(&format!("UID STORE {uid} +FLAGS (\\Seen)")).await;
+    if msg.unread {
+        let _ = conn.cmd(&format!("UID STORE {uid} +FLAGS (\\Seen)")).await;
+    }
     Ok(msg)
 }
 
@@ -1249,7 +1932,7 @@ async fn act_inner(conn: &mut Conn, folder: &str, uid: u32, action: &str) -> Res
                 "archive" => ("Archiwum", "Ta wiadomość już jest w archiwum."),
                 _ => ("Odebrane", "Ta wiadomość już jest w Odebranych."),
             };
-            let folders = list_folders(conn).await?;
+            let folders = folders_of(conn).await?;
             let here = folders.iter().find(|f| f.name == folder).map(|f| f.role.clone()).unwrap_or_default();
             if here == want {
                 return Err(here_msg.to_string());
@@ -1260,8 +1943,14 @@ async fn act_inner(conn: &mut Conn, folder: &str, uid: u32, action: &str) -> Res
                 .ok_or_else(|| format!("Nie znaleziono folderu: {name_pl}."))?
                 .name
                 .clone();
-            let new_uid = move_msg(conn, folder, uid, &target).await?;
-            Ok(ActOut { folder: Some(target), uid: new_uid })
+            match move_msg(conn, folder, uid, &target).await {
+                Ok(uid) => Ok(ActOut { folder: Some(target), uid }),
+                Err(e) => {
+                    // Folder mógł zmienić nazwę – następnym razem pytamy serwer o aktualną listę.
+                    forget_folders(&conn.key);
+                    Err(e)
+                }
+            }
         }
         _ => Err("Nieznana akcja.".to_string()),
     }
@@ -1305,7 +1994,7 @@ pub async fn imap_sender_spam(app: tauri::AppHandle, account: String, email: Str
 }
 
 async fn sender_spam_inner(conn: &mut Conn, email: &str, apply: bool) -> Result<SenderSpamOut, String> {
-    let folders = list_folders(conn).await?;
+    let folders = folders_of(conn).await?;
     let target = folders.iter().find(|f| f.role == "spam").map(|f| f.name.clone()).ok_or("Nie znaleziono folderu Spam.")?;
     let mut hits: Vec<(String, u32)> = Vec::new();
     for f in folders.iter().filter(|f| !["spam", "trash", "sent", "drafts"].contains(&f.role.as_str())) {
@@ -1351,9 +2040,11 @@ pub struct PollOut {
     pub new_count: usize,
     /// Ile nieprzeczytanych jest w Odebranych (na pierwszej stronie listy) po filtrze spamu.
     pub unread: usize,
+    /// Serwer sam zgłasza nową pocztę tego konta, więc wystarczy rzadsze sprawdzanie.
+    pub idle: bool,
 }
 
-/// Co minutę dla każdego konta IMAP: filtr spamu na nieprzeczytanych z Odebranych, potem powiadomienie o nowych.
+/// Sprawdzenie jednego konta: filtr spamu na nieprzeczytanych z Odebranych, potem powiadomienie o nowych.
 /// Przy pierwszym sprawdzeniu po starcie niczego nie ogłasza.
 #[tauri::command]
 pub async fn imap_poll(
@@ -1372,6 +2063,162 @@ pub async fn imap_poll(
     res
 }
 
+fn spam_key(account: &str, uid: u32) -> String {
+    format!("imap:{account}:{uid}")
+}
+
+fn cand(account: &str, folder: &str, r: &Row, detail: Option<spam_io::ImapDetail>) -> ImapCand {
+    ImapCand {
+        key: spam_key(account, r.uid),
+        account: account.to_string(),
+        folder: folder.to_string(),
+        uid: r.uid,
+        from: r.from.clone(),
+        subject: r.subject.clone(),
+        starred: r.starred,
+        detail,
+    }
+}
+
+#[derive(Serialize, Default)]
+pub struct ScanOutcome {
+    pub moved: usize,
+    pub flagged: usize,
+    pub checked: usize,
+    pub notes: Vec<String>,
+}
+
+/// Najwięcej wiadomości na konto, których treść pobiera ręczne sprawdzenie skrzynki (ochrona przed długim pobieraniem).
+const SCAN_PREVIEWS: usize = 40;
+
+/// Ręczne sprawdzenie filtrem spamu: do 100 ostatnich wiadomości z Odebranych każdego konta, także przeczytanych.
+#[tauri::command]
+pub async fn spam_scan_now(app: tauri::AppHandle, state: State<'_, AppState>, spam: State<'_, SpamState>) -> Result<ScanOutcome, String> {
+    let mut out = ScanOutcome::default();
+    for creds in all()? {
+        let mut conn = match open(&creds).await {
+            Ok(c) => c,
+            Err(e) => {
+                out.notes.push(format!("{}: {e}", creds.email));
+                continue;
+            }
+        };
+        if let Err(e) = scan_account(&mut conn, &app, &state, &spam, &creds.email, &mut out).await {
+            out.notes.push(format!("{}: {e}", creds.email));
+        }
+        conn.bye().await;
+    }
+    Ok(out)
+}
+
+async fn scan_account(conn: &mut Conn, app: &tauri::AppHandle, state: &AppState, spam: &SpamState, account: &str, out: &mut ScanOutcome) -> Result<(), String> {
+    let inbox = role_folder(conn, "inbox").await?;
+    let mut budget = SCAN_PREVIEWS;
+    let mut offset = 0;
+    for _ in 0..4 {
+        let page = list_inner(conn, &inbox, offset).await?;
+        let mut cands = Vec::new();
+        for r in page.rows.iter().filter(|r| !spam_io::imap_seen(app, spam, &spam_key(account, r.uid))) {
+            if budget == 0 {
+                break;
+            }
+            let mut detail = None;
+            if !r.starred {
+                budget -= 1;
+                detail = fetch_preview(conn, &inbox, r.uid, PREVIEW_BYTES).await.ok();
+            }
+            cands.push(cand(account, &inbox, r, detail));
+        }
+        out.checked += cands.len();
+        let (verdicts, flagged) = spam_io::evaluate_imap(app, spam, &state.http, &cands).await;
+        out.flagged += flagged;
+        let moved = verdicts.len() as u32;
+        for v in verdicts {
+            let c = &cands[v.idx];
+            match act_inner(conn, &inbox, c.uid, "spam").await {
+                Ok(to) => {
+                    spam_io::imap_moved(app, spam, c, &v.reason, to.folder.as_deref().unwrap_or(""), to.uid.unwrap_or(0));
+                    out.moved += 1;
+                }
+                Err(e) => out.notes.push(format!("Nie udało się przenieść wiadomości: {e}")),
+            }
+        }
+        match page.next {
+            // Przeniesione wiadomości skróciły listę, więc następna strona zaczyna się wcześniej.
+            Some(n) if budget > 0 => offset = n.saturating_sub(moved),
+            _ => break,
+        }
+    }
+    Ok(())
+}
+
+async fn role_folder(conn: &mut Conn, role: &str) -> Result<String, String> {
+    let name = folders_of(conn).await?.into_iter().find(|f| f.role == role).map(|f| f.name);
+    name.ok_or_else(|| format!("Nie znaleziono folderu: {}.", if role == "spam" { "Spam" } else { "Odebrane" }))
+}
+
+#[derive(Serialize)]
+pub struct Learned {
+    pub spam: usize,
+    pub ham: usize,
+}
+
+/// Uczy filtr na własnej poczcie: do 50 ostatnich wiadomości ze Spamu i do 50 przeczytanych z Odebranych każdego konta.
+/// Treść służy tylko do policzenia słów na tym urządzeniu.
+#[tauri::command]
+pub async fn spam_bootstrap(app: tauri::AppHandle, spam: State<'_, SpamState>) -> Result<Learned, String> {
+    let (mut bad, mut good, mut last_err) = (Vec::new(), Vec::new(), None);
+    for creds in all()? {
+        let res = async {
+            let mut conn = open(&creds).await?;
+            for role in ["spam", "inbox"] {
+                let Ok(folder) = role_folder(&mut conn, role).await else { continue };
+                for offset in [0, PAGE] {
+                    let Ok(page) = list_inner(&mut conn, &folder, offset).await else { break };
+                    for r in page.rows.iter().filter(|r| role == "spam" || !r.unread) {
+                        let text = fetch_preview(&mut conn, &folder, r.uid, 12_000).await.map(|d| d.text).unwrap_or_default();
+                        let item = spam_io::TrainItem {
+                            id: format!("i{}{}{folder}", r.uid, creds.email).chars().filter(|c| c.is_ascii_alphanumeric()).take(64).collect(),
+                            subject: r.subject.clone(),
+                            snippet: text.chars().take(400).collect(),
+                            participants: r.from.clone(),
+                        };
+                        if role == "spam" { bad.push(item) } else { good.push(item) }
+                    }
+                    if page.next.is_none() {
+                        break;
+                    }
+                }
+            }
+            conn.bye().await;
+            Ok::<(), String>(())
+        }
+        .await;
+        last_err = res.err().or(last_err);
+    }
+    if let (true, Some(e)) = (bad.is_empty() && good.is_empty(), last_err) {
+        return Err(e);
+    }
+    spam_io::learn(&app, &spam, &bad, &good).await;
+    Ok(Learned { spam: bad.len(), ham: good.len() })
+}
+
+/// Decyzja użytkownika z dziennika filtra: `is_spam` przenosi do Spamu, inaczej wiadomość wraca do Odebranych
+/// (albo zostaje, jeśli tam jest). Filtr uczy się tej decyzji.
+#[tauri::command]
+pub async fn spam_decide(app: tauri::AppHandle, spam: State<'_, SpamState>, id: String, is_spam: bool) -> Result<(), String> {
+    let e = spam_io::open_entry(&app, &id)?;
+    if is_spam || e.action == "moved" {
+        let creds = load(&e.account)?;
+        let mut conn = open(&creds).await?;
+        let res = act_inner(&mut conn, &e.folder, e.uid, if is_spam { "spam" } else { "inbox" }).await;
+        conn.bye().await;
+        res?;
+    }
+    spam_io::decided(&app, &spam, &e, is_spam);
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn poll_inner(
     conn: &mut Conn,
@@ -1383,7 +2230,7 @@ async fn poll_inner(
     notify_enabled: bool,
     show_content: bool,
 ) -> Result<PollOut, String> {
-    let folders = list_folders(conn).await?;
+    let folders = folders_of(conn).await?;
     let inbox = folders.iter().find(|f| f.role == "inbox").map(|f| f.name.clone()).unwrap_or_else(|| "INBOX".to_string());
     let page = list_inner(conn, &inbox, 0).await?;
     let unread: Vec<&Row> = page.rows.iter().filter(|r| r.unread).collect();
@@ -1394,8 +2241,7 @@ async fn poll_inner(
     let mut cands: Vec<ImapCand> = Vec::new();
     let mut previews = 0usize;
     for r in unread.iter().copied() {
-        let key = format!("imap:{account}:{}", r.uid);
-        if filter_on && spam_io::imap_seen(app, spam, &key) {
+        if filter_on && spam_io::imap_seen(app, spam, &spam_key(account, r.uid)) {
             continue;
         }
         let mut detail = None;
@@ -1404,12 +2250,12 @@ async fn poll_inner(
                 continue;
             }
             previews += 1;
-            detail = fetch_preview(conn, &inbox, r.uid).await.ok();
+            detail = fetch_preview(conn, &inbox, r.uid, PREVIEW_BYTES).await.ok();
         }
         cand_rows.push(r);
-        cands.push(ImapCand { key, from: r.from.clone(), subject: r.subject.clone(), starred: r.starred, detail });
+        cands.push(cand(account, &inbox, r, detail));
     }
-    let verdicts = spam_io::evaluate_imap(app, spam, &state.http, &cands).await;
+    let verdicts = spam_io::evaluate_imap(app, spam, &state.http, &cands).await.0;
     let mut moved_uids: Vec<u32> = Vec::new();
     // Nowe wiadomości od zablokowanych nadawców trafiają od razu do Spamu (bez względu na ustawienia filtra).
     if let Ok((_, block)) = spam_io::filters_data(app) {
@@ -1424,8 +2270,8 @@ async fn poll_inner(
         if moved_uids.contains(&uid) {
             continue;
         }
-        if act_inner(conn, &inbox, uid, "spam").await.is_ok() {
-            spam_io::imap_moved(app, spam, &cands[v.idx], &v.reason);
+        if let Ok(to) = act_inner(conn, &inbox, uid, "spam").await {
+            spam_io::imap_moved(app, spam, &cands[v.idx], &v.reason, to.folder.as_deref().unwrap_or(""), to.uid.unwrap_or(0));
             moved_uids.push(uid);
         }
     }
@@ -1461,11 +2307,11 @@ async fn poll_inner(
         let keys: Vec<String> = remaining
             .iter()
             .filter(|r| new_ids.contains(&r.uid.to_string()))
-            .filter_map(|r| crate::commands::mute_key("i", account, &r.subject))
+            .filter_map(|r| crate::commands::mute_key(account, &r.subject))
             .collect();
         app.state::<Store>().muted_of(&keys).unwrap_or_default()
     };
-    let is_muted = |subject: &str| crate::commands::mute_key("i", account, subject).map_or(false, |k| muted.contains(&k));
+    let is_muted = |subject: &str| crate::commands::mute_key(account, subject).map_or(false, |k| muted.contains(&k));
     // Autoodpowiedź na nowe wiadomości w Odebranych (bez przeniesionych przez filtr i reguły).
     {
         use tauri::Manager as _;
@@ -1481,7 +2327,7 @@ async fn poll_inner(
             if !fresh.is_empty() && conn.select(&inbox).await.is_ok() {
                 for uid in fresh {
                     let Ok(headers) = reply_headers(conn, uid).await else { continue };
-                    let Some(dto) = crate::autoreply::plan(&store, account, account, &headers, None) else { continue };
+                    let Some(dto) = crate::autoreply::plan(&store, account, account, &headers) else { continue };
                     let _ = imap_send(account.to_string(), dto).await;
                 }
             }
@@ -1499,17 +2345,17 @@ async fn poll_inner(
             shown.iter().zip(&names).map(|(r, n)| notify::Item { sender: n, subject: &r.subject, risky: false }).collect();
         if let Some((title, body)) = notify::build_text(&items, show_content) {
             let quick = match shown.as_slice() {
-                [r] => Some(notify::Quick::Imap { account: account.to_string(), folder: inbox.clone(), uid: r.uid }),
+                [r] => Some(notify::Quick { account: account.to_string(), folder: inbox.clone(), uid: r.uid }),
                 _ => None,
             };
             notify::send_click(app, &title, &body, format!("i:{account}"), quick);
             notified = items.len();
         }
     }
-    Ok(PollOut { moved: moved_uids.len(), notified, new_count, unread: remaining.len() })
+    Ok(PollOut { moved: moved_uids.len(), notified, new_count, unread: remaining.len(), idle: idle_active(account) })
 }
 
-// ---------- Wysyłanie (SMTP, port 465 z szyfrowaniem) ----------
+// ---------- Wysyłanie (SMTP, zawsze szyfrowane) ----------
 
 struct Smtp {
     r: BufReader<ReadHalf<TlsStream<TcpStream>>>,
@@ -1553,6 +2399,12 @@ impl Smtp {
     }
 }
 
+impl Smtp {
+    async fn quit(mut self) {
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.expect("QUIT", &[221])).await;
+    }
+}
+
 fn safe_addr(a: &str) -> Result<&str, String> {
     if a.is_empty() || a.chars().any(|c| c.is_control() || c.is_whitespace() || c == '<' || c == '>') {
         return Err("Niepoprawny adres.".to_string());
@@ -1560,31 +2412,36 @@ fn safe_addr(a: &str) -> Result<&str, String> {
     Ok(a)
 }
 
-async fn smtp_send(c: &Creds, rcpts: &[String], data: &[u8]) -> Result<(), String> {
-    let host = p::smtp_host(&c.host);
-    let tls = tls_connect(&host, 465).await?;
+/// Połączenie z serwerem wysyłania po udanym zalogowaniu.
+async fn smtp_login(c: &Creds) -> Result<Smtp, String> {
+    let tls = secure(&c.smtp_host(), c.net.smtp_port, c.net.smtp_sec, true).await?;
     let (r, w) = tokio::io::split(tls);
     let mut s = Smtp { r: BufReader::new(r), w };
-    let (code, _) = s.reply().await?;
-    if code != 220 {
+    // Przy STARTTLS powitanie było jeszcze przed szyfrowaniem.
+    if c.net.smtp_sec == Sec::Tls && s.reply().await?.0 != 220 {
         return Err("Serwer SMTP nie odpowiedział poprawnie.".to_string());
     }
     let caps = s.expect("EHLO rustmail.local", &[250]).await?.to_ascii_uppercase();
     let b64 = |x: &[u8]| crate::compose::base64_encode(x);
-    let login_err = |e: String| format!("Logowanie do serwera SMTP nie powiodło się ({e}). Sprawdź hasło i czy WP pozwala na wysyłanie przez programy pocztowe.");
-    if caps.contains("PLAIN") {
-        let mut payload = vec![0u8];
-        payload.extend_from_slice(c.email.as_bytes());
-        payload.push(0);
-        payload.extend_from_slice(c.password.as_bytes());
-        s.expect(&format!("AUTH PLAIN {}", b64(&payload)), &[235]).await.map_err(login_err)?;
-    } else if caps.contains("LOGIN") {
+    let login_err = |e: String| {
+        let hint = p::known_servers(&c.email).map(|k| k.3).unwrap_or("Sprawdź login i hasło oraz czy konto pozwala na wysyłanie przez programy pocztowe.");
+        format!("Logowanie do serwera SMTP nie powiodło się ({e}). {hint}")
+    };
+    let methods: Vec<&str> = caps.lines().filter_map(|l| l.trim().strip_prefix("AUTH").map(|r| r.trim_start_matches('='))).flat_map(str::split_whitespace).collect();
+    if methods.contains(&"PLAIN") {
+        s.expect(&format!("AUTH PLAIN {}", plain_token(c)), &[235]).await.map_err(login_err)?;
+    } else if methods.contains(&"LOGIN") {
         s.expect("AUTH LOGIN", &[334]).await.map_err(login_err)?;
-        s.expect(&b64(c.email.as_bytes()), &[334]).await.map_err(login_err)?;
+        s.expect(&b64(c.user().as_bytes()), &[334]).await.map_err(login_err)?;
         s.expect(&b64(c.password.as_bytes()), &[235]).await.map_err(login_err)?;
     } else {
-        return Err("Serwer SMTP nie obsługuje logowania PLAIN ani LOGIN.".to_string());
+        return Err("Serwer SMTP nie obsługuje logowania hasłem (PLAIN ani LOGIN).".to_string());
     }
+    Ok(s)
+}
+
+async fn smtp_send(c: &Creds, rcpts: &[String], data: &[u8]) -> Result<(), String> {
+    let mut s = smtp_login(c).await?;
     s.expect(&format!("MAIL FROM:<{}>", safe_addr(&c.email)?), &[250]).await?;
     for a in rcpts {
         s.expect(&format!("RCPT TO:<{}>", safe_addr(a)?), &[250, 251]).await?;
@@ -1595,19 +2452,20 @@ async fn smtp_send(c: &Creds, rcpts: &[String], data: &[u8]) -> Result<(), Strin
     if code != 250 {
         return Err(format!("Serwer SMTP nie przyjął wiadomości ({code}): {}", short(&text)));
     }
-    let _ = tokio::time::timeout(Duration::from_secs(5), s.expect("QUIT", &[221])).await;
+    s.quit().await;
     Ok(())
 }
 
 async fn append_sent(conn: &mut Conn, folder: &str, raw: &[u8]) -> Result<(), String> {
-    append_msg(conn, folder, "\\Seen", raw).await.map(|_| ())
+    append_msg(conn, folder, "\\Seen", None, raw).await.map(|_| ())
 }
 
-/// Dopisuje wiadomość do folderu. Zwraca jej numer UID, jeśli serwer go poda (rozszerzenie UIDPLUS).
-async fn append_msg(conn: &mut Conn, folder: &str, flags: &str, raw: &[u8]) -> Result<Option<u32>, String> {
+/// Dopisuje wiadomość do folderu (`when` = data otrzymania, domyślnie teraz). Zwraca jej numer UID, jeśli serwer go poda (rozszerzenie UIDPLUS).
+async fn append_msg(conn: &mut Conn, folder: &str, flags: &str, when: Option<i64>, raw: &[u8]) -> Result<Option<u32>, String> {
     conn.n += 1;
     let tag = format!("A{:04}", conn.n);
-    conn.send(format!("{tag} APPEND {} ({flags}) {{{}}}\r\n", p::quote(folder)?, raw.len()).as_bytes()).await?;
+    let date = when.map(|t| format!("\"{}\" ", p::append_date(t))).unwrap_or_default();
+    conn.send(format!("{tag} APPEND {} ({flags}) {date}{{{}}}\r\n", p::quote(folder)?, raw.len()).as_bytes()).await?;
     let want = format!("{tag} ");
     loop {
         let r = conn.read_resp().await?;
@@ -1615,7 +2473,7 @@ async fn append_msg(conn: &mut Conn, folder: &str, flags: &str, raw: &[u8]) -> R
             break;
         }
         if r.head.starts_with(&want) {
-            return Err("Serwer odrzucił zapis do folderu Wysłane.".to_string());
+            return Err(format!("Serwer odrzucił zapis do folderu: {}", short(r.head.strip_prefix(&want).unwrap_or(""))));
         }
     }
     let mut data = raw.to_vec();
@@ -1632,7 +2490,7 @@ async fn append_msg(conn: &mut Conn, folder: &str, flags: &str, raw: &[u8]) -> R
 // ---------- Wersje robocze (folder „Wersje robocze” na serwerze) ----------
 
 async fn drafts_folder(conn: &mut Conn) -> Result<String, String> {
-    let folders = list_folders(conn).await?;
+    let folders = folders_of(conn).await?;
     folders.iter().find(|f| f.role == "drafts").map(|f| f.name.clone()).ok_or_else(|| "Nie znaleziono folderu Wersje robocze na serwerze.".to_string())
 }
 
@@ -1654,7 +2512,7 @@ pub async fn imap_save_draft(account: String, msg: crate::commands::OutgoingDto,
     let mut conn = open(&creds).await?;
     let res = async {
         let folder = drafts_folder(&mut conn).await?;
-        let mut uid = append_msg(&mut conn, &folder, "\\Draft \\Seen", &raw).await?;
+        let mut uid = append_msg(&mut conn, &folder, "\\Draft \\Seen", None, &raw).await?;
         if uid.is_none() {
             // Serwer nie podał numeru – znajdujemy zapisaną wersję po własnym nagłówku.
             conn.select(&folder).await?;
@@ -1713,10 +2571,13 @@ async fn send_raw(creds: &Creds, raw: &[u8]) -> Result<SendResult, String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    let nonce: String = crate::auth::random_urlsafe(12).chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let nonce: String = crate::net::random_urlsafe(12).chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     let domain = creds.email.rsplit('@').next().unwrap_or("rustmail.local");
     let prepared = p::smtp_prepare(raw, &format!("{secs}.{nonce}@{domain}"), &p::rfc2822_date(secs));
     smtp_send(creds, &rcpts, &prepared).await?;
+    if creds.is_google() {
+        return Ok(SendResult { warning: None });
+    }
     // Kopia w folderze Wysłane (serwery SMTP same jej nie zapisują). Niepowodzenie nie cofa wysłania.
     let warning = match save_copy(creds, &prepared).await {
         Ok(()) => None,
@@ -1733,11 +2594,11 @@ pub async fn imap_send(account: String, msg: crate::commands::OutgoingDto) -> Re
 }
 
 // ---------- Kolejka „Do wysłania” (gdy nie ma połączenia z serwerem) ----------
-// Kolejka leży w zaszyfrowanej bazie lokalnej (ta sama tabela co dla Gmaila, osobny klucz konta).
+// Kolejka leży w zaszyfrowanej bazie lokalnej (osobny klucz każdego konta).
 // Do kolejki trafia tylko wiadomość, której wysyłka nie zaczęła się z powodu braku połączenia, i to dopiero po
 // zgodzie użytkownika. Błąd po rozpoczęciu wysyłki nie jest ponawiany automatycznie (ryzyko dwukrotnego wysłania).
 
-fn outbox_key(account: &str) -> String {
+pub(crate) fn outbox_key(account: &str) -> String {
     format!("imap:{}", account.to_ascii_lowercase())
 }
 
@@ -1750,7 +2611,6 @@ pub async fn imap_outbox_queue(store: State<'_, Store>, account: String, msg: cr
         &outbox_key(&account),
         &crate::commands::recipients_summary(&msg),
         &subject,
-        None,
         msg.draft_id.as_deref().filter(|d| !d.is_empty()),
         &raw,
     )
@@ -1773,7 +2633,6 @@ pub fn imap_schedule_message(
         send_at_ms,
         &crate::commands::recipients_summary(&msg),
         &subject,
-        None,
         msg.draft_id.as_deref().filter(|d| !d.is_empty()),
         &raw,
     )
@@ -1830,7 +2689,7 @@ pub async fn imap_outbox_flush(store: State<'_, Store>, account: String) -> Resu
 async fn save_copy(creds: &Creds, raw: &[u8]) -> Result<(), String> {
     let mut conn = open(creds).await?;
     let res = async {
-        let folders = list_folders(&mut conn).await?;
+        let folders = folders_of(&mut conn).await?;
         let sent = folders.iter().find(|f| f.role == "sent").ok_or("Nie znaleziono folderu Wysłane.")?;
         append_sent(&mut conn, &sent.name, raw).await
     }
@@ -1855,6 +2714,35 @@ fn idle_changed() -> &'static tokio::sync::Notify {
     static N: tokio::sync::Notify = tokio::sync::Notify::const_new();
     &N
 }
+/// Konta, które w tej chwili mają działające połączenie IDLE.
+static IDLE_ON: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn idle_active(account: &str) -> bool {
+    IDLE_ON.lock().is_ok_and(|v| v.iter().any(|a| a == account))
+}
+
+/// Wpis na liście `IDLE_ON`; znika razem z sesją, także po błędzie albo przerwaniu.
+struct IdleMark(String);
+
+impl IdleMark {
+    fn new(account: &str) -> IdleMark {
+        if let Ok(mut v) = IDLE_ON.lock() {
+            v.push(account.to_string());
+        }
+        IdleMark(account.to_string())
+    }
+}
+
+impl Drop for IdleMark {
+    fn drop(&mut self) {
+        if let Ok(mut v) = IDLE_ON.lock() {
+            if let Some(i) = v.iter().position(|a| *a == self.0) {
+                v.swap_remove(i);
+            }
+        }
+    }
+}
+
 static IDLE_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Ustawia konta, dla których działa IDLE (pusta lista wyłącza). Pierwsze wywołanie uruchamia nadzorcę.
@@ -1922,6 +2810,7 @@ async fn idle_session(app: &tauri::AppHandle, account: &str) -> Result<bool, Str
     let folders = list_folders(&mut conn).await?;
     let inbox = folders.iter().find(|f| f.role == "inbox").map(|f| f.name.clone()).unwrap_or_else(|| "INBOX".to_string());
     conn.select(&inbox).await?;
+    let _on = IdleMark::new(account);
     // RFC 2177 zaleca odnawianie IDLE co najwyżej co 29 minut.
     for _ in 0..4 {
         if conn.idle_wait(Duration::from_secs(25 * 60)).await? {
@@ -2064,7 +2953,7 @@ mod idle_tests {
     fn server(replies: Vec<&'static str>) -> (Conn, tokio::task::JoinHandle<Vec<String>>) {
         let (a, b) = tokio::io::duplex(4096);
         let (r, w) = tokio::io::split(a);
-        let conn = Conn { r: BufReader::new(Box::new(r)), w: Box::new(w), n: 0, news: false };
+        let conn = Conn::new(r, w);
         let job = tokio::spawn(async move {
             let (r, mut w) = tokio::io::split(b);
             let mut r = BufReader::new(r);
@@ -2110,5 +2999,205 @@ mod idle_tests {
     async fn closed_connection_is_an_error() {
         let (mut c, _job) = server(vec!["+ idling\r\n"]);
         assert!(c.idle_until(LONG, None).await.is_err());
+    }
+}
+
+#[cfg(test)]
+mod account_tests {
+    use super::*;
+
+    #[test]
+    fn accounts_saved_by_older_versions_still_work() {
+        let old = r#"[{"email":"a@wp.pl","password":"x","host":"imap.wp.pl"}]"#;
+        let c = serde_json::from_str::<Vec<Creds>>(old).unwrap().remove(0);
+        assert_eq!((c.user(), c.smtp_host().as_str()), ("a@wp.pl", "smtp.wp.pl"));
+        assert_eq!((c.net.port, c.net.smtp_port, c.net.sec, c.net.smtp_sec), (993, 465, Sec::Tls, Sec::Tls));
+        let back: Creds = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert!(back.net == c.net && back.password == "x");
+    }
+
+    #[test]
+    fn offline_copies_are_used_only_without_connection() {
+        let dir = std::env::temp_dir().join(format!("rm-offio-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s = Store::open(&dir, &"k".repeat(43));
+        let row = Row { uid: 5, from: "A <a@x.pl>".into(), subject: "T".into(), date_ms: 1, unread: true, starred: false, thread_key: "k".into() };
+        let page = Page { rows: vec![row], next: Some(25), total: 30, offline: false };
+        let down = "Nie można połączyć z serwerem imap.x.pl: brak sieci";
+        off_save(&s, "a@x.pl", "INBOX", &page);
+        assert!(off_page(&s, "a@x.pl", "INBOX", down).is_none(), "tryb offline wyłączony");
+        s.set_enabled(true).unwrap();
+        off_save(&s, "a@x.pl", "INBOX", &page);
+        let p = off_page(&s, "a@x.pl", "INBOX", down).unwrap();
+        assert_eq!((p.rows[0].uid, p.next, p.offline), (5, None, true));
+        assert!(off_page(&s, "a@x.pl", "INBOX", "Serwer odrzucił logowanie").is_none());
+        let m = Msg {
+            uid: 5, from: "A".into(), to: String::new(), cc: String::new(), subject: "T".into(), date_ms: 1, message_id: String::new(),
+            references: String::new(), reply_to: String::new(), text: "treść".into(), html: String::new(), attachments: vec![], unread: false,
+            starred: false, unsubscribe: None, auth: "verified".into(), verifier: "wp".into(), checks: Default::default(),
+            risk: crate::mailtext::Risk { level: "none".into(), score: 0, reasons: vec![] }, offline: false, safe_key: "w1".into(), dismissed: false,
+        };
+        let back: Msg = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!((back.text.as_str(), back.auth.as_str()), ("treść", "verified"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn presets_and_login_data() {
+        let s = known_settings("x@icloud.com").unwrap();
+        assert_eq!((s.smtp_port, s.smtp_sec), (587, Sec::Starttls));
+        let c = Creds { email: "x@f.pl".into(), password: "zażółć".into(), net: Settings { user: "jan".into(), ..s } };
+        assert_eq!(c.user(), "jan");
+        assert_eq!(plain_token(&c), crate::compose::base64_encode("\0jan\0zażółć".as_bytes()));
+    }
+}
+
+/// Testy z prawdziwym serwerem IMAP/SMTP; uruchamiane ręcznie według docs/TESTY_SERWER.md.
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    fn creds(user: &str, password: &str, sec: Sec) -> Creds {
+        let tls = sec == Sec::Tls;
+        Creds {
+            email: "jan@rmtest.pl".into(),
+            password: password.into(),
+            net: Settings {
+                host: "imap.rmtest.pl".into(),
+                port: if tls { 993 } else { 143 },
+                sec,
+                user: user.into(),
+                smtp_host: "smtp.rmtest.pl".into(),
+                smtp_port: if tls { 465 } else { 587 },
+                smtp_sec: sec,
+            },
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn logs_in_with_both_kinds_of_encryption() {
+        for c in [creds("", "tajne", Sec::Tls), creds("", "tajne", Sec::Starttls), creds("janek", "żółć 1", Sec::Tls), creds("janek", "żółć 1", Sec::Starttls)] {
+            let mut conn = connect(&c).await.unwrap();
+            assert!(conn.select("INBOX").await.is_ok());
+            smtp_login(&c).await.unwrap().quit().await;
+        }
+        assert!(connect(&creds("", "zle", Sec::Tls)).await.err().unwrap().contains("odrzucił logowanie"));
+        assert!(smtp_login(&creds("", "zle", Sec::Starttls)).await.err().unwrap().contains("Logowanie"));
+        // Nazwa spoza certyfikatu i pomylone szyfrowanie nie przechodzą.
+        let mut c = creds("", "tajne", Sec::Tls);
+        c.net.host = "poczta.rmtest.pl".into();
+        assert!(connect(&c).await.err().unwrap().contains("Certyfikat"));
+        c.net = Settings { host: "imap.rmtest.pl".into(), port: 993, sec: Sec::Starttls, ..c.net };
+        assert!(connect(&c).await.is_err());
+        let s = imap_detect("jan@rmtest.pl".into()).await.unwrap();
+        assert_eq!((s.host.as_str(), s.port, s.smtp_host.as_str(), s.smtp_port), ("imap.rmtest.pl", 993, "smtp.rmtest.pl", 465));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn light_download_gives_the_same_mail_as_whole() {
+        let c = creds("", "tajne", Sec::Tls);
+        let mut conn = connect(&c).await.unwrap();
+        let (mut light, mut total) = (0, 0);
+        let dir = std::env::var("RUSTMAIL_TEST_MAILS").unwrap();
+        let folder = "Testy";
+        let _ = conn.cmd("DELETE Testy").await;
+        conn.ok("CREATE Testy").await.unwrap();
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap().path()).collect();
+        files.sort();
+        for f in files {
+            let raw = std::fs::read(&f).unwrap();
+            let uid = append_msg(&mut conn, folder, "\\Flagged", Some(1_000_000_000), &raw).await.unwrap().unwrap();
+            conn.select(folder).await.unwrap();
+            let b = fetch_whole(&mut conn, uid).await.unwrap();
+            total += 1;
+            let Some(a) = fetch_light(&mut conn, uid).await else { continue };
+            light += 1;
+            // Ostatni koniec wiersza należy do granicy części, a nie do treści.
+            assert_eq!(a.text.trim_end(), b.text.trim_end(), "{f:?}");
+            assert_eq!(a.html.trim_end(), b.html.trim_end(), "{f:?}");
+            assert_eq!(a.flags, b.flags, "{f:?}");
+            let (ha, hb) = (mailparse::parse_headers(&a.header).unwrap().0, mailparse::parse_headers(&b.header).unwrap().0);
+            assert_eq!(ha.len(), hb.len());
+            assert_eq!(ha.get_first_value("Subject"), hb.get_first_value("Subject"));
+            let n = |v: &[Att]| v.iter().map(|a| (a.name.clone(), a.mime.clone())).collect::<Vec<_>>();
+            assert_eq!(n(&a.atts), n(&b.atts), "{f:?}");
+            let whole = mailparse::parse_mail(&raw).unwrap();
+            for (i, x) in b.atts.iter().enumerate() {
+                let one = attachment_inner(&mut conn, folder, uid, i).await.unwrap().unwrap();
+                let mut want = find_att(&whole, &mut 0, i).unwrap();
+                // Wyjęte z całości załączniki tekstowe miały doklejony koniec wiersza z granicy części.
+                if want.len() == one.len() + 2 && want.ends_with(b"\r\n") {
+                    want.truncate(one.len());
+                }
+                assert!(one == want, "{f:?} {i}");
+                assert!(one.len().abs_diff(a.atts[i].size) <= 60 + x.size / 30, "{f:?}: {} / {}", one.len(), a.atts[i].size);
+            }
+            assert!(attachment_inner(&mut conn, folder, uid, b.atts.len()).await.unwrap().is_none());
+        }
+        println!("bez załączników: {light} z {total}");
+        assert!(light >= 6);
+        conn.ok("DELETE Testy").await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn connection_is_reused_and_replaced_when_broken() {
+        let c = Creds { email: "pool@rmtest.pl".into(), net: Settings { user: "jan@rmtest.pl".into(), ..creds("", "", Sec::Tls).net }, password: "tajne".into() };
+        let mut a = open(&c).await.unwrap();
+        a.select("INBOX").await.unwrap();
+        let n = a.n;
+        a.bye().await;
+        let mut b = open(&c).await.unwrap();
+        assert!(b.n == n, "to samo połączenie");
+        let _ = b.cmd("LOGOUT").await;
+        b.bye().await;
+        // Serwer zamknął połączenie – następne polecenie dostaje nowe, bez błędu.
+        let mut d = open(&c).await.unwrap();
+        assert!(d.n < n + 2 && d.select("INBOX").await.is_ok());
+        let f = folders_of(&mut d).await.unwrap();
+        let role = |r: &str| f.iter().find(|f| f.role == r).map(|f| f.label.clone());
+        assert_eq!((role("sent"), role("spam")), (Some("Wysłane".into()), Some("Spam".into())));
+        d.bye().await;
+        pool_forget(&c.email);
+        assert!(pool_take(&c.email).is_none());
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn folders_import_search_and_moving() {
+        let mut conn = connect(&creds("", "tajne", Sec::Tls)).await.unwrap();
+        let _ = conn.cmd(&format!("DELETE {}", p::quote(&p::mutf7_encode("Import żółć")).unwrap())).await;
+        let f = make_folder(&mut conn, "Import żółć").await.unwrap();
+        assert_eq!(f.label, "Import żółć");
+        assert_eq!(make_folder(&mut conn, "import ŻÓŁĆ").await.unwrap().name, f.name);
+        let dir = std::env::var("RUSTMAIL_TEST_MAILS").unwrap();
+        for m in ["00.eml", "06.eml"] {
+            append_msg(&mut conn, &f.name, "\\Seen", Some(1_600_000_000), &std::fs::read(format!("{dir}/{m}")).unwrap()).await.unwrap();
+        }
+        let page = list_inner(&mut conn, &f.name, 0).await.unwrap();
+        assert_eq!((page.rows.len(), page.rows[0].unread), (2, false));
+        // Fraza jest tylko w załączniku dane.csv pierwszej wiadomości.
+        let hit = search_att_inner(&mut conn, &f.name, "treść;1").await.unwrap();
+        assert_eq!(hit.rows.iter().map(|r| r.uid).collect::<Vec<_>>(), [page.rows[1].uid]);
+        assert_eq!(search_inner(&mut conn, &f.name, "temat:Zażółć").await.unwrap().rows.len(), 2);
+        assert!(!fetch_preview(&mut conn, &f.name, page.rows[0].uid, 12_000).await.unwrap().text.is_empty());
+        let to = act_inner(&mut conn, &f.name, page.rows[0].uid, "spam").await.unwrap();
+        assert_eq!(to.folder.as_deref(), Some("Spam"));
+        let back = act_inner(&mut conn, "Spam", to.uid.unwrap(), "inbox").await.unwrap();
+        assert!(back.uid.unwrap() > 0);
+        act_inner(&mut conn, "INBOX", back.uid.unwrap(), "trash").await.unwrap();
+        conn.ok(&format!("DELETE {}", p::quote(&f.name).unwrap())).await.unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn sends_and_keeps_a_copy() {
+        for sec in [Sec::Tls, Sec::Starttls] {
+            let c = creds("", "tajne", sec);
+            let raw = b"From: jan@rmtest.pl\r\nTo: a@x.pl\r\nBcc: ukryty@x.pl\r\nSubject: Test\r\n\r\n.kropka\r\n";
+            assert!(send_raw(&c, raw).await.unwrap().warning.is_none());
+        }
     }
 }

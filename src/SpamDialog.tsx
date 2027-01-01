@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
-import type { SpamConfig, SpamLogEntry, SpamMode, SpamStatus, TrainItem } from "./types";
+import type { SpamConfig, SpamLogEntry, SpamMode, SpamStatus } from "./types";
 import { fmtFull } from "./util";
 import { ModalHead } from "./ModalHead";
 
@@ -32,10 +32,6 @@ const ACTION_TEXT: Record<string, string> = {
   spammed: "przeniesiono do Spamu (Twoja decyzja)",
   dismissed: "uznano za bezpieczną",
 };
-
-function toItem(e: SpamLogEntry): TrainItem {
-  return { id: e.id, subject: e.subject, snippet: e.snippet, participants: e.sender };
-}
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -88,7 +84,7 @@ export function SpamDialog({ onClose, onChanged, onToast }: Props) {
     setCfg(saved);
     setCustom(saved.custom.join("\n"));
     onToast("Ustawienia filtra spamu zapisane.");
-    return "Zapisano. Skrzynka zostanie sprawdzona przy najbliższym odświeżeniu (co minutę).";
+    return "Zapisano. Skrzynka zostanie sprawdzona przy najbliższym odświeżeniu.";
   });
 
   const bayesLine = status
@@ -187,7 +183,7 @@ export function SpamDialog({ onClose, onChanged, onToast }: Props) {
         </div>
         {msg && <p className="hint" role="status">{msg}</p>}
         {bayesLine && <p className="hint">Filtr uczący się: {bayesLine}</p>}
-        <p className="hint">„Ucz z mojej poczty” bierze do 100 wątków ze Spamu (jako spam) i do 100 przeczytanych wątków bez ostrzeżeń ze skrzynki (jako zwykłe).</p>
+        <p className="hint">„Ucz z mojej poczty” bierze z każdego konta do 50 ostatnich wiadomości ze Spamu (jako spam) i do 50 przeczytanych ze skrzynki odbiorczej (jako zwykłe).</p>
 
         <h4>Ostatnie decyzje filtra</h4>
         {log.length === 0 ? (
@@ -203,16 +199,16 @@ export function SpamDialog({ onClose, onChanged, onToast }: Props) {
                   <span className="outbox-actions">
                     {e.action === "moved" && (
                       <button className="small" disabled={busy !== null} onClick={() => void run("r" + e.id, async () => {
-                        await api.spamRestore(toItem(e)); onChanged(); return "Wiadomość wróciła do skrzynki, a filtr nauczył się, że to nie spam.";
+                        await api.spamDecide(e.id, false); onChanged(); return "Wiadomość wróciła do skrzynki, a filtr nauczył się, że to nie spam.";
                       })}>Przywróć (to nie spam)</button>
                     )}
                     {e.action === "flagged" && (
                       <>
                         <button className="small" disabled={busy !== null} onClick={() => void run("m" + e.id, async () => {
-                          await api.spamMove(toItem(e)); onChanged(); return "Wiadomość przeniesiona do Spamu.";
+                          await api.spamDecide(e.id, true); onChanged(); return "Wiadomość przeniesiona do Spamu.";
                         })}>Do spamu</button>
                         <button className="small" disabled={busy !== null} onClick={() => void run("d" + e.id, async () => {
-                          await api.spamTrain([toItem(e)], false); return "Uznano za bezpieczną.";
+                          await api.spamDecide(e.id, false); return "Uznano za bezpieczną.";
                         })}>To nie spam</button>
                       </>
                     )}

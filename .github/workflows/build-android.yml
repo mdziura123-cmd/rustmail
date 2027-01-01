@@ -63,9 +63,6 @@ jobs:
           npm run tauri icon -- src-tauri/icons/icon.png || echo "::warning::Nie udało się wygenerować ikon Androida – zostaje ikona domyślna"
 
       - name: Budowanie APK (arm64)
-        env:
-          RUSTMAIL_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-          RUSTMAIL_GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
         run: |
           set -o pipefail
           if npm run tauri android build -- --apk --target aarch64 --ci 2>&1 | tee build.log; then exit 0; fi

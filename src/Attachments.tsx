@@ -64,7 +64,7 @@ function PdfViewer({ name, pv, onClose }: { name: string; pv: PdfPreview; onClos
 }
 
 /** Zaproszenie z pliku .ics: pokazuje datę i godzinę, „Dodaj do kalendarza” zapisuje je w lokalnym kalendarzu. */
-function IcsInvite({ m, a, read }: { m: MessageView; a: Attachment; read?: IcsReader }) {
+function IcsInvite({ a, read }: { a: Attachment; read: IcsReader }) {
   const [events, setEvents] = useState<IcsEvent[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
@@ -73,7 +73,7 @@ function IcsInvite({ m, a, read }: { m: MessageView; a: Attachment; read?: IcsRe
     if (!a.id) return;
     setBusy(true); setNote(null);
     try {
-      const text = await (read ? read(a) : api.icsGmail(m.id, a.id));
+      const text = await read(a);
       const ev = parseIcs(text);
       if (ev.length === 0) setNote("W pliku nie ma żadnego wydarzenia.");
       setEvents(ev.slice(0, 10));
@@ -120,7 +120,7 @@ function fmtRange(e: IcsEvent): string {
 
 const isImage = (name: string) => /\.(png|jpe?g|gif)$/i.test(name);
 
-function Row({ m, a, strict, dl, pv, ics, pdf }: { m: MessageView; a: Attachment; strict: boolean; dl?: Downloader; pv?: Previewer; ics?: IcsReader; pdf?: PdfReader }) {
+function Row({ a, strict, dl, pv, ics, pdf }: { a: Attachment; strict: boolean; dl: Downloader; pv: Previewer; ics: IcsReader; pdf: PdfReader }) {
   const risky = riskyFile(a.name);
   const needsConfirm = risky || strict;
   const [confirm, setConfirm] = useState(false);
@@ -133,7 +133,7 @@ function Row({ m, a, strict, dl, pv, ics, pdf }: { m: MessageView; a: Attachment
     if (!a.id) return;
     setBusy(true);
     setError(null);
-    try { setPdfView(await (pdf ? pdf(a) : api.previewPdf(m.id, a.id))); } catch (e) { setError(errText(e)); } finally { setBusy(false); }
+    try { setPdfView(await pdf(a)); } catch (e) { setError(errText(e)); } finally { setBusy(false); }
   };
 
   const preview = async () => {
@@ -142,7 +142,7 @@ function Row({ m, a, strict, dl, pv, ics, pdf }: { m: MessageView; a: Attachment
     setBusy(true);
     setError(null);
     try {
-      const r = await (pv ? pv(a) : api.previewAttachment(m.id, a.id));
+      const r = await pv(a);
       setImg(r.dataUrl);
     } catch (e) {
       setError(errText(e));
@@ -157,7 +157,7 @@ function Row({ m, a, strict, dl, pv, ics, pdf }: { m: MessageView; a: Attachment
     setError(null);
     setConfirm(false);
     try {
-      setResult(await (dl ? dl(a) : api.downloadAttachment(m.id, a.id, a.name)));
+      setResult(await dl(a));
     } catch (e) {
       setError(errText(e));
     } finally {
@@ -191,7 +191,7 @@ function Row({ m, a, strict, dl, pv, ics, pdf }: { m: MessageView; a: Attachment
         <button className="small" disabled={busy} onClick={() => void openPdf()}>{busy ? "Przygotowanie podglądu…" : "Podgląd PDF"}</button>
       )}
       {pdfView && <PdfViewer name={a.name} pv={pdfView} onClose={() => setPdfView(null)} />}
-      {a.id && !strict && isIcsAttachment(a.name, a.mime) && <IcsInvite m={m} a={a} read={ics} />}
+      {a.id && !strict && isIcsAttachment(a.name, a.mime) && <IcsInvite a={a} read={ics} />}
       {img && <img className="att-preview" src={img} alt={a.name} />}
       {result && <ScanResult r={result} />}
       {error && <span className="error">{error}</span>}
@@ -199,11 +199,11 @@ function Row({ m, a, strict, dl, pv, ics, pdf }: { m: MessageView; a: Attachment
   );
 }
 
-export function Attachments({ m, strict, dl, pv, ics, pdf }: { m: MessageView; strict: boolean; dl?: Downloader; pv?: Previewer; ics?: IcsReader; pdf?: PdfReader }) {
+export function Attachments({ m, strict, dl, pv, ics, pdf }: { m: MessageView; strict: boolean; dl: Downloader; pv: Previewer; ics: IcsReader; pdf: PdfReader }) {
   if (m.attachments.length === 0) return null;
   return (
     <div className="attachments" aria-label="Załączniki">
-      {m.attachments.map((a, i) => <Row key={a.name + i} m={m} a={a} strict={strict} dl={dl} pv={pv} ics={ics} pdf={pdf} />)}
+      {m.attachments.map((a, i) => <Row key={a.name + i} a={a} strict={strict} dl={dl} pv={pv} ics={ics} pdf={pdf} />)}
     </div>
   );
 }

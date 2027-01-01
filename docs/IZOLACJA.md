@@ -6,7 +6,7 @@ Instalacja: `bash install-sandbox.sh` (pobiera najnowsze wydanie, sprawdza sumę
 - tylko własne dane: `~/.local/share|.config|.cache/pl.rustmail.app`, folder aplikacji `~/.local/share/rustmail-sandbox` i `~/Downloads`;
 - systemowe programy i biblioteki tylko do odczytu (`/usr`, `/etc`);
 - Wayland (a gdy go brak – X11);
-- internet (potrzebny do Gmaila);
+- internet (potrzebny do poczty);
 - D-Bus przez filtr: wyłącznie pęk kluczy, powiadomienia i portal otwierania linków. Linki otwiera zwykła przeglądarka przez portal;
 - nie widzi: reszty katalogu domowego, kluczy SSH, dokumentów, innych procesów.
 

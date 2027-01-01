@@ -22,9 +22,7 @@ export function RowActions({ acts }: { acts: RowAct[] }) {
 }
 
 // ---------- Przeciąganie wiadomości na folder ----------
-export type DragMail =
-  | { kind: "gmail"; ids: string[] }
-  | { kind: "imap"; account: string; folder: string; uids: number[] };
+export interface DragMail { account: string; folder: string; uids: number[] }
 
 let current: DragMail | null = null;
 const MIME = "application/x-rustmail";
@@ -36,7 +34,7 @@ export function dragSource(get: () => DragMail) {
     onDragStart: (e: React.DragEvent<HTMLElement>) => {
       const d = get();
       current = d;
-      const n = d.kind === "gmail" ? d.ids.length : d.uids.length;
+      const n = d.uids.length;
       try {
         e.dataTransfer.effectAllowed = "move";
         e.dataTransfer.setData(MIME, "1");

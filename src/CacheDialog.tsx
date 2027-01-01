@@ -5,10 +5,9 @@ import { ModalHead } from "./ModalHead";
 
 interface Props {
   onClose: () => void;
-  onChanged: () => void;
 }
 
-export function CacheDialog({ onClose, onChanged }: Props) {
+export function CacheDialog({ onClose }: Props) {
   const [st, setSt] = useState<CacheStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -23,7 +22,6 @@ export function CacheDialog({ onClose, onChanged }: Props) {
     setError(null);
     try {
       setSt(await job());
-      onChanged();
     } catch (e) {
       setError(errText(e));
     } finally {
@@ -33,12 +31,7 @@ export function CacheDialog({ onClose, onChanged }: Props) {
   };
 
   const enable = () =>
-    run(async () => {
-      const s = await api.setOfflineEnabled(true);
-      // Pierwsza synchronizacja ustala punkt odniesienia; błąd sieci nie przerywa włączenia.
-      try { await api.syncNow(); } catch { /* ponowimy w tle */ }
-      return api.cacheStatus().catch(() => s);
-    });
+    run(() => api.setOfflineEnabled(true));
 
   return (
     <div className="modal-back" role="dialog" aria-modal="true" aria-label="Tryb offline">
@@ -51,9 +44,9 @@ export function CacheDialog({ onClose, onChanged }: Props) {
         ) : (
           <>
             <p className="hint">
-              Gdy ta opcja jest włączona, RustMail zapisuje na tym komputerze kopie wątków, które przeglądasz (temat,
-              uczestnicy, treść; bez załączników i bez obrazów z internetu), aby można je było czytać i przeszukiwać bez
-              połączenia. Zmiany w Gmailu są dociągane co minutę (tylko to, co się zmieniło).
+              Gdy ta opcja jest włączona, RustMail zapisuje na tym urządzeniu kopie wiadomości, które otwierasz (ostatnie 300: temat,
+              uczestnicy, treść; bez załączników i bez obrazów z internetu), oraz ostatnio pokazane listy folderów. Gdy nie ma
+              połączenia, możesz je czytać i przeszukiwać. Działa dla wszystkich kont.
             </p>
             <p className="hint warn-text">
               Baza jest <strong>szyfrowana</strong> (SQLCipher), a klucz leży w pęku kluczy systemu (portfel KDE), nie obok
@@ -62,8 +55,7 @@ export function CacheDialog({ onClose, onChanged }: Props) {
               wyczyszczenie usuwa wszystkie zapisane wiadomości. Wysyłanie i akcje na poczcie nadal wymagają sieci.
             </p>
             <p className="hint">
-              Stan: {st.enabled ? (st.ready ? "włączony" : "włączony (trwa przygotowanie)") : "wyłączony"} · zapisanych
-              wątków: {st.threads}
+              Stan: {st.enabled ? "włączony" : "wyłączony"} · zapisanych wiadomości: {st.mails}
             </p>
             <p className="hint">Plik: <code>{st.dbPath}</code></p>
           </>

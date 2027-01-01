@@ -28,7 +28,7 @@ export function EmptyState({ icon, title, text }: { icon: EmptyIcon; title: stri
   );
 }
 
-/** Ikona i tekst pustego folderu według jego rodzaju (Gmail: id folderu, IMAP: rola). */
+/** Ikona i tekst pustego folderu według jego rodzaju. */
 export function emptyFor(kind: string, searching: boolean): { icon: EmptyIcon; title: string; text?: string } {
   if (searching) return { icon: "search", title: "Nic nie znaleziono", text: "Spróbuj innych słów albo wyczyść filtry wyszukiwania." };
   switch (kind) {

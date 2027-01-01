@@ -7,7 +7,6 @@ export const PRIOS: { level: 1 | 2 | 3; label: string; color: string }[] = [
   { level: 3, label: "Mniej ważne", color: "#2e90fa" },
 ];
 
-export const gmailPrioKey = (account: string, threadId: string) => `g:${account}:${threadId}`;
 export const imapPrioKey = (account: string, folder: string, uid: number) => `i:${account}:${folder}:${uid}`;
 
 /**

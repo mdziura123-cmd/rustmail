@@ -1,6 +1,6 @@
 //! Lokalne listy nadawców: zablokowani i zaufani. Zapis jako zwykłe pliki tekstowe (jeden wpis w linii).
 //! Wpis to adres e-mail („oszust@zla.pl”) albo domena („zla.pl” – obejmuje też poddomeny).
-//! Gmail API nie pozwala blokować nadawców bez dodatkowego, szerszego uprawnienia, dlatego lista działa w RustMail:
+//! IMAP nie ma wspólnego sposobu blokowania nadawców, dlatego lista działa w RustMail:
 //! oznacza wiadomości i podnosi ocenę ryzyka. Niczego nie usuwa automatycznie.
 
 use std::fs;

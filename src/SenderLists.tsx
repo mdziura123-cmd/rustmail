@@ -7,7 +7,7 @@ interface Props {
   /** Adres nadawcy otwartej wiadomości (gdy okno otwarto z konwersacji); null = samo zarządzanie listami. */
   email: string | null;
   onClose: () => void;
-  /** Wywoływane po zmianie list; `moveToSpam` – użytkownik chce też przenieść konwersację do spamu. */
+  /** Wywoływane po zmianie list; `moveToSpam` – użytkownik chce też przenieść wiadomość do Spamu. */
   onChanged: (moveToSpam: boolean) => void;
 }
 
@@ -63,8 +63,8 @@ export function SenderLists({ email, onClose, onChanged }: Props) {
         <ModalHead title="Listy nadawców" onClose={close} esc />
         <p className="hint">
           Listy działają tylko w RustMail (zapisane na tym komputerze). Zablokowany nadawca dostaje w aplikacji czerwone
-          ostrzeżenie – wiadomości nie są usuwane ani przenoszone automatycznie. Zaufanie do adresu działa tylko wtedy, gdy Gmail
-          potwierdza, że wiadomość naprawdę pochodzi od tego nadawcy (DMARC), bo sam adres można podrobić.
+          ostrzeżenie – wiadomości nie są usuwane ani przenoszone automatycznie. Zaufanie do adresu działa tylko wtedy, gdy serwer poczty
+          potwierdza, że wiadomość naprawdę pochodzi od tego nadawcy (robią to WP i Gmail), bo sam adres można podrobić.
         </p>
 
         {email && (
@@ -72,7 +72,7 @@ export function SenderLists({ email, onClose, onChanged }: Props) {
             <strong>{email}</strong>
             <label className="check">
               <input type="checkbox" checked={spam} onChange={(e) => setSpam(e.target.checked)} />
-              Przy blokowaniu przenieś tę konwersację do spamu w Gmailu (da się cofnąć)
+              Przy blokowaniu przenieś tę wiadomość do Spamu (da się cofnąć)
             </label>
             <div className="sender-actions">
               <button className="small" disabled={busy} onClick={() => void add("blocked", email, spam)}>Zablokuj ten adres</button>

@@ -108,7 +108,7 @@ pub async fn preview(app: &AppHandle, bytes: &[u8]) -> Result<PdfPreview, String
         ));
     }
     let cache = app.path().app_cache_dir().map_err(|e| e.to_string())?;
-    let nonce: String = crate::auth::random_urlsafe(12)
+    let nonce: String = crate::net::random_urlsafe(12)
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .collect();

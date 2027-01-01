@@ -146,14 +146,94 @@ pub fn valid_host(h: &str) -> bool {
         && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
 }
 
-/// Domyślny serwer IMAP na podstawie domeny adresu e-mail (tylko te, których nazwy są pewne).
-pub fn default_host(email: &str) -> Option<&'static str> {
+/// Ustawienia znanych serwisów: domeny, serwer IMAP, serwer SMTP, port SMTP (465 = TLS, 587 = STARTTLS), wskazówka.
+struct Known(&'static [&'static str], &'static str, &'static str, u16, &'static str);
+
+const APP_PASS: &str = "Zamiast zwykłego hasła użyj hasła do aplikacji – tworzy się je w ustawieniach bezpieczeństwa konta (wymaga logowania dwustopniowego).";
+
+const KNOWN: &[Known] = &[
+    Known(&["wp.pl"], "imap.wp.pl", "smtp.wp.pl", 465, "W ustawieniach Poczty WP włącz dostęp przez IMAP i utwórz hasło do programu pocztowego."),
+    Known(&["o2.pl", "tlen.pl", "go2.pl", "prokonto.pl", "tmcc.pl"], "poczta.o2.pl", "poczta.o2.pl", 465, "W ustawieniach poczty włącz dostęp przez IMAP i utwórz hasło do programu pocztowego."),
+    Known(&["onet.pl", "onet.eu", "op.pl", "vp.pl", "poczta.onet.pl", "poczta.onet.eu", "onet.com.pl", "spoko.pl", "opoczta.pl"], "imap.poczta.onet.pl", "smtp.poczta.onet.pl", 465, "W ustawieniach Onet Poczty włącz dostęp przez IMAP (może wymagać płatnego konta)."),
+    Known(&["interia.pl", "interia.eu", "interia.com", "poczta.fm", "intmail.pl", "vip.interia.pl"], "poczta.interia.pl", "poczta.interia.pl", 465, "W ustawieniach Interii zaznacz, że korzystasz z programu pocztowego."),
+    Known(&["gmail.com", "googlemail.com"], "imap.gmail.com", "smtp.gmail.com", 465, APP_PASS),
+    Known(&["icloud.com", "me.com", "mac.com"], "imap.mail.me.com", "smtp.mail.me.com", 587, APP_PASS),
+    Known(&["yahoo.com", "ymail.com", "yahoo.pl", "yahoo.co.uk", "yahoo.de", "yahoo.fr"], "imap.mail.yahoo.com", "smtp.mail.yahoo.com", 465, APP_PASS),
+    Known(&["aol.com"], "imap.aol.com", "smtp.aol.com", 465, APP_PASS),
+    Known(&["fastmail.com", "fastmail.fm"], "imap.fastmail.com", "smtp.fastmail.com", 465, APP_PASS),
+    Known(&["gmx.net", "gmx.de", "gmx.at", "gmx.ch"], "imap.gmx.net", "mail.gmx.net", 465, "W ustawieniach GMX włącz dostęp przez IMAP."),
+];
+
+/// Serwery i wskazówka dla znanej domeny: (IMAP, SMTP, port SMTP, wskazówka).
+pub fn known_servers(email: &str) -> Option<(&'static str, &'static str, u16, &'static str)> {
     let d = email.rsplit('@').next()?.trim().to_ascii_lowercase();
-    match d.as_str() {
-        "wp.pl" => Some("imap.wp.pl"),
-        "o2.pl" | "tlen.pl" | "go2.pl" | "prokonto.pl" | "tmcc.pl" => Some("poczta.o2.pl"),
-        _ => None,
+    KNOWN.iter().find(|k| k.0.contains(&d.as_str())).map(|k| (k.1, k.2, k.3, k.4))
+}
+
+/// Serwisy, do których nie da się zalogować hasłem przez IMAP. Zwraca wyjaśnienie dla użytkownika.
+pub fn unsupported(email: &str) -> Option<&'static str> {
+    let d = email.rsplit('@').next()?.trim().to_ascii_lowercase();
+    let base = d.split('.').next().unwrap_or("");
+    if matches!(base, "outlook" | "hotmail" | "live" | "msn") {
+        return Some("Microsoft wyłączył w Outlooku logowanie hasłem w innych programach pocztowych, więc tego konta nie da się dodać.");
     }
+    if matches!(d.as_str(), "proton.me" | "protonmail.com" | "pm.me" | "tuta.com" | "tutanota.com" | "tuta.io") {
+        return Some("Ten serwis nie udostępnia zwykłego dostępu przez IMAP, więc tego konta nie da się dodać.");
+    }
+    None
+}
+
+/// Nazwy serwerów do wypróbowania dla własnej domeny (bez pytania obcych usług).
+pub fn guess_hosts(domain: &str, prefixes: &[&str]) -> Vec<String> {
+    prefixes.iter().map(|p| if p.is_empty() { domain.to_string() } else { format!("{p}.{domain}") }).filter(|h| valid_host(h)).collect()
+}
+
+/// Nazwa folderu w zmodyfikowanym UTF-7 (odwrotność `mutf7_decode`).
+pub fn mutf7_encode(s: &str) -> String {
+    const B: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,";
+    let mut out = String::new();
+    let mut run: Vec<u16> = Vec::new();
+    let flush = |run: &mut Vec<u16>, out: &mut String| {
+        if run.is_empty() {
+            return;
+        }
+        out.push('&');
+        let (mut bits, mut n) = (0u32, 0);
+        for b in run.iter().flat_map(|u| u.to_be_bytes()) {
+            bits = (bits << 8) | b as u32;
+            n += 8;
+            while n >= 6 {
+                n -= 6;
+                out.push(B[(bits >> n) as usize & 63] as char);
+            }
+            bits &= (1 << n) - 1;
+        }
+        if n > 0 {
+            out.push(B[(bits << (6 - n)) as usize & 63] as char);
+        }
+        out.push('-');
+        run.clear();
+    };
+    for c in s.chars() {
+        if (' '..='~').contains(&c) {
+            flush(&mut run, &mut out);
+            out.push(c);
+            if c == '&' {
+                out.push('-');
+            }
+        } else {
+            run.extend(c.encode_utf16(&mut [0; 2]).iter());
+        }
+    }
+    flush(&mut run, &mut out);
+    out
+}
+
+/// Data dla polecenia APPEND, np. `09-Nov-2026 18:30:00 +0000`.
+pub fn append_date(secs: i64) -> String {
+    let d = rfc2822_date(secs);
+    let w: Vec<&str> = d.split_whitespace().collect();
+    format!("{}-{}-{} {} {}", w[1], w[2], w[3], w[4], w[5])
 }
 
 fn b64_val(c: u8) -> Option<u32> {
@@ -625,8 +705,21 @@ mod tests {
         assert!(!valid_host("imap wp.pl"));
         assert!(!valid_host("localhost"));
         assert!(!valid_host("a.pl/../x"));
-        assert_eq!(default_host("Jan@WP.pl"), Some("imap.wp.pl"));
-        assert_eq!(default_host("x@gmail.com"), None);
+        assert_eq!(known_servers("Jan@WP.pl").map(|k| (k.0, k.1, k.2)), Some(("imap.wp.pl", "smtp.wp.pl", 465)));
+        assert_eq!(known_servers("x@icloud.com").map(|k| (k.1, k.2)), Some(("smtp.mail.me.com", 587)));
+        assert!(known_servers("x@firma.pl").is_none());
+        assert!(KNOWN.iter().all(|k| valid_host(k.1) && valid_host(k.2) && matches!(k.3, 465 | 587)));
+        assert!(unsupported("a@hotmail.co.uk").is_some() && unsupported("a@proton.me").is_some() && unsupported("a@wp.pl").is_none());
+        assert_eq!(guess_hosts("firma.pl", &["imap", ""]), ["imap.firma.pl", "firma.pl"]);
+    }
+
+    #[test]
+    fn folder_names_survive_utf7() {
+        for n in ["Wysłane", "Faktury & rachunki", "żółć/ab 日本", "Zwykły", "a", "😀x"] {
+            assert_eq!(mutf7_decode(&mutf7_encode(n)), n);
+        }
+        assert_eq!(mutf7_encode("Wysłane"), "Wys&AUI-ane");
+        assert_eq!(append_date(0), "01-Jan-1970 00:00:00 +0000");
     }
 
     #[test]

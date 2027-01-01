@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { api } from "./api";
 
-// Wspólny, lokalny magazyn flag ważności dla list Gmaila i kont IMAP. Dane trwałe są w zaszyfrowanej
+// Wspólny, lokalny magazyn flag ważności dla list wiadomości. Dane trwałe są w zaszyfrowanej
 // bazie lokalnej (backend); tu trzymamy tylko to, co już wczytano.
 let levels: Record<string, number> = {};
 const known = new Set<string>();

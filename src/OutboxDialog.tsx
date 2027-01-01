@@ -7,7 +7,7 @@ interface Props {
   scheduled: SchedItem[];
   snoozed: SnoozeItem[];
   onCancelScheduled: (id: number) => void | Promise<void>;
-  onWake: (threadId: string) => void;
+  onWake: (id: string) => void;
   onSendNow: () => void;
   onRetry: (id: number) => void | Promise<void>;
   onDelete: (id: number) => void | Promise<void>;
@@ -71,10 +71,10 @@ export function OutboxDialog({ items, scheduled, snoozed, onCancelScheduled, onW
             <h4>Odłożone wiadomości</h4>
             <ul className="outbox-list">
               {snoozed.map((s) => (
-                <li key={s.threadId}>
+                <li key={s.id}>
                   <strong>{cleanDisplay(s.subject, 80) || "(bez tematu)"}</strong>
                   <span className="hint"> wróci {fmtFull(s.wakeMs)}</span>
-                  <span className="outbox-actions"><button className="small" onClick={() => onWake(s.threadId)}>Przywróć teraz</button></span>
+                  <span className="outbox-actions"><button className="small" onClick={() => onWake(s.id)}>Przywróć teraz</button></span>
                 </li>
               ))}
             </ul>

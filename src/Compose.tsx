@@ -22,9 +22,9 @@ const AUTOSAVE_MS = 20000;
 
 interface Props {
   init: ComposeInit;
-  onSent: (info: { threadId: string; warning?: string | null }) => void;
-  /** Konto nadawcy: "gmail" albo "imap:adres". */
-  from?: string;
+  onSent: (info: { warning?: string | null }) => void;
+  /** Konto nadawcy: "imap:adres". */
+  from: string;
   senders?: { id: string; label: string }[];
   onQueued: () => void;
   onScheduled: (atMs: number) => void;
@@ -75,15 +75,17 @@ function backup(value: unknown | null) {
 }
 
 export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fromProp, senders }: Props) {
-  const [from, setFrom] = useState(fromProp ?? "gmail");
-  const imapAcc = from.startsWith("imap:") ? from.slice(5) : null;
+  const [from, setFrom] = useState(fromProp);
+  const account = from.replace(/^imap:/, "");
   const [to, setTo] = useState(init.to);
   const [cc, setCc] = useState(init.cc);
   const [bcc, setBcc] = useState(init.bcc);
   const [showCc, setShowCc] = useState(Boolean(init.cc || init.bcc));
   const [subject, setSubject] = useState(init.subject);
   const [atts, setAtts] = useState<Att[]>([]);
-  const [draftId, setDraftId] = useState<string | null>(init.draftId);
+  // Wersja robocza to numer wiadomości na serwerze; inny zapis (stara kopia z Gmaila) nie ma tu odpowiednika.
+  const firstDraft = init.draftId && /^\d+$/.test(init.draftId) ? init.draftId : null;
+  const [draftId, setDraftId] = useState<string | null>(firstDraft);
   const [status, setStatus] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
   const [canQueue, setCanQueue] = useState(false);
@@ -92,7 +94,7 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
   const html = useRef(init.html);
   const dirty = useRef(false);
   const saving = useRef(false);
-  const draftRef = useRef<string | null>(init.draftId);
+  const draftRef = useRef<string | null>(firstDraft);
   const fileRef = useRef<HTMLInputElement>(null);
   const editorApi = useRef<EditorApi | null>(null);
   const tplMenu = useContextMenu();
@@ -109,7 +111,7 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
   const fromDefaults = useRef(getSignDefault() || getAttachKeyDefault());
   useEffect(() => {
     const t = setTimeout(() => {
-      api.pgpCheckRecipients(imapAcc, to, cc, bcc).then((r) => {
+      api.pgpCheckRecipients(account, to, cc, bcc).then((r) => {
         setPgpCheck(r);
         // Domyślny podpis/klucz z ustawień nie może zablokować wysyłki, gdy konto nie ma jeszcze klucza.
         if (fromDefaults.current && (!r.available || !r.ownKey)) { setPgpSign(false); setPgpKey(false); }
@@ -117,7 +119,7 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
       }).catch(() => setPgpCheck(null));
     }, 600);
     return () => clearTimeout(t);
-  }, [imapAcc, to, cc, bcc, pgpSign, pgpEncrypt, pgpKey]);
+  }, [account, to, cc, bcc, pgpSign, pgpEncrypt, pgpKey]);
   /** Gdy GnuPG prosi o hasło klucza: pokazuje pole hasła i powtarza akcję. Zwraca true, jeśli to był taki błąd. */
   const askPass = (m: string, retry: () => void): boolean => {
     if (!needsPass(m) && !badPass(m)) return false;
@@ -133,7 +135,6 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
     html: imgToChars(sanitizeHtml(html.current)),
     inReplyTo: init.inReplyTo,
     references: init.references,
-    threadId: init.threadId,
     draftId: draftRef.current,
     attachments: atts.map(({ name, mime, dataBase64 }) => ({ name, mime, dataBase64 })),
     pgpSign, pgpEncrypt, pgpAttachKey: pgpKey,
@@ -154,13 +155,8 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
     saving.current = true;
     if (manual) setError(null);
     try {
-      let id: string | null;
-      if (imapAcc) {
-        const uid = await api.imapSaveDraft(imapAcc, build(), draftRef.current ? Number(draftRef.current) : null);
-        id = uid > 0 ? String(uid) : null;
-      } else {
-        id = await api.saveDraft(build());
-      }
+      const uid = await api.imapSaveDraft(account, build(), draftRef.current ? Number(draftRef.current) : null);
+      const id = uid > 0 ? String(uid) : null;
       draftRef.current = id;
       setDraftId(id);
       dirty.current = false;
@@ -174,7 +170,7 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
     } finally {
       saving.current = false;
     }
-  }, [build, imapAcc]);
+  }, [build, account]);
 
   // Automatyczny zapis co kilkanaście sekund, tylko gdy coś się zmieniło.
   useEffect(() => {
@@ -228,8 +224,7 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
     if (!Number.isFinite(atMs)) { setError("Wybierz datę i godzinę."); return; }
     setSending(true);
     try {
-      if (imapAcc) await api.imapScheduleMessage(imapAcc, build(), atMs);
-      else await api.scheduleMessage(build(), atMs);
+      await api.imapScheduleMessage(account, build(), atMs);
       passRef.current = null;
       remember();
       dirty.current = false;
@@ -247,32 +242,20 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
     setError(null);
     setSending(true);
     try {
-      if (imapAcc) {
-        const res = await api.imapSend(imapAcc, build());
-        passRef.current = null;
-        remember();
-        if (draftRef.current) api.imapDeleteDraft(imapAcc, Number(draftRef.current)).catch(() => {});
-        dirty.current = false;
-        backup(null);
-        await celebrate();
-        onSent({ threadId: "", warning: res.warning });
-        return;
-      }
-      const info = await api.sendMessage(build());
+      const res = await api.imapSend(account, build());
       passRef.current = null;
       remember();
+      if (draftRef.current) api.imapDeleteDraft(account, Number(draftRef.current)).catch(() => {});
       dirty.current = false;
       backup(null);
       await celebrate();
-      onSent({ threadId: info.threadId || init.threadId || "" });
+      onSent({ warning: res.warning });
     } catch (e) {
       const m = errText(e);
       if (askPass(m, () => void doSend())) { setSending(false); return; }
       setError(m);
       // Kolejka tylko wtedy, gdy wysyłka na pewno się nie zaczęła (brak połączenia z serwerem).
-      setCanQueue(imapAcc
-        ? /^(Nie można połączyć z serwerem|Błąd bezpiecznego połączenia)/.test(m) || /^Serwer .* nie odpowiada\.$/.test(m)
-        : m.startsWith("Brak połączenia"));
+      setCanQueue(/^(Nie można połączyć z serwerem|Błąd bezpiecznego połączenia)/.test(m) || /^Serwer .* nie odpowiada\.$/.test(m));
       setSending(false);
     }
   };
@@ -281,8 +264,7 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
     setError(null);
     setSending(true);
     try {
-      if (imapAcc) await api.imapOutboxQueue(imapAcc, build());
-      else await api.queueMessage(build());
+      await api.imapOutboxQueue(account, build());
       passRef.current = null;
       remember();
       dirty.current = false;
@@ -318,10 +300,7 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
   const discard = async () => {
     setError(null);
     try {
-      if (draftRef.current) {
-        if (imapAcc) await api.imapDeleteDraft(imapAcc, Number(draftRef.current));
-        else await api.deleteDraft(draftRef.current);
-      }
+      if (draftRef.current) await api.imapDeleteDraft(account, Number(draftRef.current));
       backup(null);
       onClose(false);
     } catch (e) {
@@ -346,7 +325,7 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
       {canQueue && !sending && (
         <div className="queue-offer" role="status">
           <p>
-            {imapAcc ? "Nie ma połączenia z serwerem poczty." : "Nie ma połączenia z Gmail."} Możesz zapisać wiadomość w kolejce – wyśle się sama, gdy wróci sieć (aplikacja
+            Nie ma połączenia z serwerem poczty. Możesz zapisać wiadomość w kolejce – wyśle się sama, gdy wróci sieć (aplikacja
             musi być wtedy uruchomiona). Do tego czasu wiadomość leży na dysku w szyfrowanej bazie lokalnej.
           </p>
           <button onClick={() => void queue()}>Zapisz w kolejce do wysłania</button>

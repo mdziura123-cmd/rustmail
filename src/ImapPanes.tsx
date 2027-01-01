@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errText } from "./api";
 import { Attachments } from "./Attachments";
 import { ReceiveButton } from "./ReceiveButton";
@@ -9,6 +9,7 @@ import { RiskBanner } from "./RiskBanner";
 import { MuteButton } from "./MuteButton";
 import { SenderSpamButton } from "./SenderSpamButton";
 import { trainImap } from "./imapTrain";
+import { useStable } from "./useStable";
 import type { ImapActOut, ImapFolder, ImapMsg, ImapRow, MessageView } from "./types";
 import { commandFor, isTypingTarget } from "./shortcuts";
 import { fmtDate, fmtFull } from "./util";
@@ -47,7 +48,7 @@ function Icon({ d }: { d: string }) {
   );
 }
 
-/** Polskie nazwy i ikony jak w Gmailu. Pierwszy folder danej roli dostaje nazwę z Gmaila, kolejne zachowują własną. */
+/** Polskie nazwy i ikony folderów. Pierwszy folder danej roli dostaje stałą nazwę, kolejne zachowują własną. */
 export function folderDisplay(folders: ImapFolder[]): Record<string, { label: string; icon: string }> {
   const out: Record<string, { label: string; icon: string }> = {};
   const used = new Set<string>();
@@ -77,16 +78,18 @@ export function toView(m: ImapMsg): MessageView {
   };
 }
 
-/** Stan widoku jednego konta IMAP: foldery, bieżący folder i lista wiadomości. */
 /** Zawartość pierwszego ekranu konta (z pamięci albo z serwera). */
 interface StartView { folders: ImapFolder[]; folder: string; rows: ImapRow[]; next: number | null; counts: Record<string, number> }
 
+/** Stan widoku jednego konta: foldery, bieżący folder i lista wiadomości. */
 export function useImapView(account: string | null) {
   const [folders, setFolders] = useState<ImapFolder[]>([]);
   const [folder, setFolder] = useState("");
   const [rows, setRows] = useState<ImapRow[]>([]);
   const [next, setNext] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
+  /** Lista z pamięci tego urządzenia (brak połączenia, tryb offline). */
+  const [offline, setOffline] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [term, setTerm] = useState("");
   const [counts, setCounts] = useState<Record<string, number>>({});
@@ -129,15 +132,16 @@ export function useImapView(account: string | null) {
       if (my !== seq.current) return;
       const lv = (r: ImapRow) => prio.get(imapPrioKey(acc, name, r.uid));
       const ord = (l: ImapRow[]) => (flagsFirst() ? sortSearchResults(l, (r) => r.dateMs, lv) : l);
-      setRows((prev) => ord(append ? [...prev, ...p.rows] : p.rows));
-      setNext(p.next);
+      // Nowa poczta mogła przesunąć numerację stron – ta sama wiadomość nie może być na liście dwa razy.
+      setRows((prev) => ord(append ? [...prev, ...p.rows.filter((r) => !prev.some((x) => x.uid === r.uid))] : p.rows));
+      setNext(p.next); setOffline(Boolean(p.offline));
     } catch (e) { if (my === seq.current) setErr(errText(e)); }
     finally { if (my === seq.current) setLoading(false); }
   }, []);
 
   useEffect(() => {
     seq.current++;
-    setFolders([]); setFolder(""); setRows([]); setNext(null); setErr(null); setTerm(""); setCounts({});
+    setFolders([]); setFolder(""); setRows([]); setNext(null); setErr(null); setTerm(""); setCounts({}); setOffline(false); setUnreadView(false);
     if (!account) return;
     const my = seq.current;
     let dead = false;
@@ -163,6 +167,7 @@ export function useImapView(account: string | null) {
     }).catch(() => undefined);
     api.imapStart(account).then(async (s) => {
       fresh = true;
+      if (!dead) setOffline(Boolean(s.page.offline));
       if (await show({ folders: s.folders, folder: s.folder, rows: s.page.rows, next: s.page.next, counts: Object.fromEntries(s.counts.map((x) => [x.name, x.unseen])) })) {
         logEvent("Start", `Lista z serwera po ${Math.round(performance.now() - t0)} ms.`);
       }
@@ -195,13 +200,13 @@ export function useImapView(account: string | null) {
       await prio.ensure(p.rows.map((r) => imapPrioKey(account, inFolder, r.uid)));
       if (my !== seq.current) return;
       const lv = (r: ImapRow) => prio.get(imapPrioKey(account, inFolder, r.uid));
-      setRows(sortSearchResults(p.rows.filter((r) => flagMatches(lv(r), flag)), (r) => r.dateMs, lv)); setNext(null);
+      setRows(sortSearchResults(p.rows.filter((r) => flagMatches(lv(r), flag)), (r) => r.dateMs, lv)); setNext(null); setOffline(Boolean(p.offline));
     } catch (e) { if (my === seq.current) setErr(errText(e)); }
     finally { if (my === seq.current) setLoading(false); }
   };
 
-  return {
-    account, folders, folder, rows, next, loading, err, term, counts, unreadView,
+  // Stałe odwołania: lista i panel folderów rysują się tylko po zmianie danych, a nie po każdej zmianie w oknie.
+  const act = useStable({
     pickUnread: () => {
       const inbox = folders.find((x) => x.role === "inbox");
       if (account && inbox) { setFolder(inbox.name); void search("is:unread", "any", inbox.name, true); }
@@ -216,20 +221,27 @@ export function useImapView(account: string | null) {
       setRows((prev) => prev.map((r) => (r.uid === uid ? { ...r, ...p } : r)));
       if (old && p.unread !== undefined && p.unread !== old.unread) bumpCount(folder, p.unread ? 1 : -1);
     },
+    /** Po założeniu folderu (import): sama lista folderów, bez zmiany widoku. */
+    reloadFolders: () => { if (account) { api.imapFolders(account).then(setFolders).catch(() => undefined); loadCounts(account); } },
     remove: (uid: number) => {
       const old = rowsRef.current.find((r) => r.uid === uid);
       setRows((prev) => prev.filter((r) => r.uid !== uid));
       if (old?.unread) bumpCount(folder, -1);
     },
-  };
+  });
+  return useMemo(
+    () => ({ account, folders, folder, rows, next, loading, offline, err, term, counts, unreadView, ...act }),
+    [account, folders, folder, rows, next, loading, offline, err, term, counts, unreadView, act],
+  );
 }
 export type ImapView = ReturnType<typeof useImapView>;
 
-export function ImapSidebarNav({ imap, drop }: { imap: ImapView; drop?: (folder: string) => ReturnType<typeof dropTarget> }) {
+export const ImapSidebarNav = memo(function ImapSidebarNav({ imap, drop }: { imap: ImapView; drop?: (folder: string) => ReturnType<typeof dropTarget> }) {
+  const names = folderDisplay(imap.folders);
   return (
     <>
       {imap.folders.map((f) => {
-        const d = folderDisplay(imap.folders)[f.name];
+        const d = names[f.name];
         const here = f.name === imap.folder && !imap.unreadView;
         return (
           <Fragment key={f.name}>
@@ -250,32 +262,68 @@ export function ImapSidebarNav({ imap, drop }: { imap: ImapView; drop?: (folder:
       {imap.folders.length === 0 && !imap.loading && !imap.err && <p className="hint pad">Brak folderów.</p>}
     </>
   );
-}
+});
 
-export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSelectAll, onClear, onBulk, rowMenu, menuButton, rowActs, rowSwipe, rowDrag, onPullRefresh, saveSearch }: {
+/** Jeden wiersz listy. Rysuje się tylko wtedy, gdy zmieni się ta wiadomość, jej zaznaczenie, flaga albo rozwinięcie. */
+const ImapRowItem = memo(function ImapRowItem({ r, unread, active, picked, head, extra, expanded, level, group, acts, swipe, drag, onRowClick, onToggle, bind }: {
+  r: ImapRow; unread: boolean; active: boolean; picked: boolean; head: boolean;
+  /** Ile starszych wiadomości tej rozmowy kryje się pod wierszem. */
+  extra: number; expanded: boolean; level: number; group: string;
+  /** Rola folderu i sposób pokazywania tekstu – ich zmiana rysuje wiersz na nowo. */
+  role: string; disp: number;
+  acts: (r: ImapRow) => RowAct[]; swipe: (r: ImapRow) => ReturnType<typeof swipeRow>; drag: (r: ImapRow) => DragMail;
+  onRowClick: (e: React.MouseEvent, r: ImapRow) => void; onToggle: (group: string) => void;
+  bind: (r: ImapRow) => ReturnType<ReturnType<typeof useContextMenu>["bind"]>;
+}) {
+  return (
+    <li className={(picked ? "picked" : "") + (head ? "" : " thr-child") + (head && extra > 0 ? " thr-head" : "")} {...swipe(r)}>
+      <button className={"row with-av" + (active ? " active" : "") + (unread ? " unread" : "")}
+        aria-pressed={picked} {...dragSource(() => drag(r))} onClick={(e) => onRowClick(e, r)} {...bind(r)}>
+        <Avatar className="row-av" name={senderName(r.from)} email={emailOf(r.from)} size={head ? 32 : 24} />
+        <span className="who" title={r.from}>{unread && <i className="udot" role="img" aria-label="Nieprzeczytana" />}{senderName(r.from)}</span>
+        <span className="when"><PrioFlag level={level} />{r.starred ? "★ " : ""}{fmtDate(r.dateMs)}</span>
+        <span className="subj">{listText(r.subject) || "(bez tematu)"}</span>
+      </button>
+      {head && extra > 0 && (
+        <button className="thr-count" aria-expanded={expanded} onClick={() => onToggle(group)}
+          title={expanded ? "Zwiń rozmowę" : `Pokaż całą rozmowę (${extra + 1} wiadomości)`}>
+          {extra + 1}<svg viewBox="0 0 24 24" aria-hidden="true"><path d={expanded ? "M6 15l6-6 6 6" : "M6 9l6 6 6-6"} /></svg>
+        </button>
+      )}
+      <RowActions acts={acts(r)} />
+    </li>
+  );
+});
+
+export const ImapListPane = memo(function ImapListPane({ imap, role, openUid, selected, disp, onRowClick, onSelectAll, onClear, onBulk, rowMenu, menuButton, rowActs, rowSwipe, rowDrag, onPullRefresh, saveSearch }: {
   imap: ImapView; role: string; openUid: number | null; selected: Set<number>;
+  /** Zmienia się po zmianie sposobu pokazywania tekstu (tryb biurowy). */
+  disp: number;
   onRowClick: (e: React.MouseEvent, r: ImapRow) => void; onSelectAll: () => void; onClear: () => void; onBulk: (action: string) => void;
   /** Pozycje menu prawego przycisku dla wiadomości. */
   rowMenu: (r: ImapRow) => MenuEntry[];
   /** Przycisk „Foldery” pokazywany w wąskim układzie okna. */
   menuButton?: React.ReactNode;
   /** Szybkie akcje przy najechaniu, gesty dotykowe, przeciąganie i „pociągnij, aby odświeżyć”. */
-  rowActs?: (r: ImapRow) => RowAct[];
-  rowSwipe?: (r: ImapRow) => ReturnType<typeof swipeRow>;
-  rowDrag?: (r: ImapRow) => DragMail;
-  onPullRefresh?: () => void;
+  rowActs: (r: ImapRow) => RowAct[];
+  rowSwipe: (r: ImapRow) => ReturnType<typeof swipeRow>;
+  rowDrag: (r: ImapRow) => DragMail;
+  onPullRefresh: () => void;
   /** Przycisk „Zapisz wyszukiwanie” (gdy trwa wyszukiwanie). */
   saveSearch?: React.ReactNode;
 }) {
   const cm = useContextMenu();
   const label = imap.unreadView ? "Nieprzeczytane" : imap.term ? `Wyniki: „${imap.term}”` : (folderDisplay(imap.folders)[imap.folder]?.label ?? "");
   const levels = usePrioLevels();
-  const pull = usePullRefresh(() => (onPullRefresh ?? imap.refresh)());
+  const pull = usePullRefresh(onPullRefresh);
   // Rozmowy: wiadomości z tym samym wątkiem pod jednym wierszem (z licznikiem); rozwinięcie pokazuje resztę.
   const [threaded, setThreaded] = useState(getThreadView);
   const [open, setOpen] = useState<Set<string>>(() => new Set());
-  const groups = threaded ? groupRows(imap.rows) : imap.rows.map((r) => ({ key: "uid:" + r.uid, rows: [r] }));
-  const toggleGroup = (k: string) => setOpen((prev) => { const n = new Set(prev); if (n.has(k)) n.delete(k); else n.add(k); return n; });
+  const groups = useMemo(() => (threaded ? groupRows(imap.rows) : imap.rows.map((r) => ({ key: "uid:" + r.uid, rows: [r] }))), [threaded, imap.rows]);
+  const own = useStable({
+    toggle: (k: string) => setOpen((prev) => { const n = new Set(prev); if (n.has(k)) n.delete(k); else n.add(k); return n; }),
+    bind: (r: ImapRow) => cm.bind(() => rowMenu(r)),
+  });
   return (
     <section className="list" aria-label="Lista wiadomości" {...pull.handlers}>
       {pull.indicator}
@@ -295,6 +343,12 @@ export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSele
         }}><ActIcon n="more" /></button>
       </header>
       {imap.err && <p className="error pad" role="alert">{imap.err}</p>}
+      {imap.offline && (
+        <p className="offline-note" role="status">
+          Brak połączenia – pokazuję wiadomości zapisane na tym urządzeniu (mogą być nieaktualne).
+          {imap.term ? " Wyszukiwanie obejmuje tylko wiadomości, które były już otwierane." : ""}
+        </p>
+      )}
       {selected.size > 0 && (
         <PickBar count={selected.size} onClear={onClear} onMore={(e) => {
           const r = clientRect(e.currentTarget);
@@ -320,23 +374,9 @@ export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSele
             const head = i === 0;
             const unread = head && !expanded ? g.rows.some((x) => x.unread) : r.unread;
             return (
-              <li key={r.uid} className={(selected.has(r.uid) ? "picked" : "") + (head ? "" : " thr-child") + (head && extra > 0 ? " thr-head" : "")} {...rowSwipe?.(r)}>
-                <button className={"row with-av" + (r.uid === openUid ? " active" : "") + (unread ? " unread" : "")}
-                  aria-pressed={selected.has(r.uid)} {...(rowDrag ? dragSource(() => rowDrag(r)) : {})}
-                  onClick={(e) => onRowClick(e, r)} {...cm.bind(() => rowMenu(r))}>
-                  <Avatar className="row-av" name={senderName(r.from)} email={emailOf(r.from)} size={head ? 32 : 24} />
-                  <span className="who" title={r.from}>{unread && <i className="udot" role="img" aria-label="Nieprzeczytana" />}{senderName(r.from)}</span>
-                  <span className="when"><PrioFlag level={levels[imapPrioKey(imap.account ?? "", imap.folder, r.uid)] ?? 0} />{r.starred ? "★ " : ""}{fmtDate(r.dateMs)}</span>
-                  <span className="subj">{listText(r.subject) || "(bez tematu)"}</span>
-                </button>
-                {head && extra > 0 && (
-                  <button className="thr-count" aria-expanded={expanded} onClick={() => toggleGroup(g.key)}
-                    title={expanded ? "Zwiń rozmowę" : `Pokaż całą rozmowę (${g.rows.length} wiadomości)`}>
-                    {g.rows.length}<svg viewBox="0 0 24 24" aria-hidden="true"><path d={expanded ? "M6 15l6-6 6 6" : "M6 9l6 6 6-6"} /></svg>
-                  </button>
-                )}
-                {rowActs && <RowActions acts={rowActs(r)} />}
-              </li>
+              <ImapRowItem key={r.uid} r={r} unread={unread} active={r.uid === openUid} picked={selected.has(r.uid)} head={head} extra={head ? extra : 0}
+                expanded={expanded} level={levels[imapPrioKey(imap.account ?? "", imap.folder, r.uid)] ?? 0} group={g.key} role={role} disp={disp}
+                acts={rowActs} swipe={rowSwipe} drag={rowDrag} onRowClick={onRowClick} onToggle={own.toggle} bind={own.bind} />
             );
           });
         })}
@@ -345,9 +385,15 @@ export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSele
       {cm.menu}
     </section>
   );
-}
+});
 
 interface ReaderProps {
+  /** Zmienia się po zmianie sposobu pokazywania tekstu (tryb biurowy). */
+  disp: number;
+  /** Informacja nad wiadomością (np. o niedokończonym szkicu). */
+  notice?: React.ReactNode;
+  /** Opcje nadawcy (blokada, zaufanie). */
+  onSender?: (email: string) => void;
   /** Szukaj wszystkich wiadomości od adresu (karta kontaktu). */
   onSearchFrom?: (email: string) => void;
   /** Pozostałe wiadomości tej rozmowy w folderze (od najnowszej) i otwieranie jednej z nich. */
@@ -383,7 +429,7 @@ interface ReaderProps {
   onSenderSpam?: (moved: number) => void;
 }
 
-export function ImapReader({ account, folder, role, uid, onChanged, onCompose, onCalendar, onMoved, onEditDraft, pending, onPendingDone, onMail, onSenderSpam, keys = true, onBack, onQuickReply, thread, onOpenUid, onSearchFrom }: ReaderProps) {
+export const ImapReader = memo(function ImapReader({ notice, onSender, account, folder, role, uid, onChanged, onCompose, onCalendar, onMoved, onEditDraft, pending, onPendingDone, onMail, onSenderSpam, keys = true, onBack, onQuickReply, thread, onOpenUid, onSearchFrom }: ReaderProps) {
   const [msg, setMsg] = useState<ImapMsg | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -435,7 +481,7 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
     } catch (e) { setErr(errText(e)); }
   };
 
-  // Skróty klawiszowe dla otwartej wiadomości IMAP (działają tylko na tym koncie i tej wiadomości).
+  // Skróty klawiszowe dla otwartej wiadomości (działają tylko na tym koncie i tej wiadomości).
   const keyRef = useRef<(e: KeyboardEvent) => void>(() => {});
   keyRef.current = (e: KeyboardEvent) => {
     if (!keys || !msg || isTypingTarget(e.target as HTMLElement | null) || document.querySelector(".modal-back")) return;
@@ -462,7 +508,7 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
     return () => window.removeEventListener("keydown", h);
   }, []);
 
-  // Wiadomość ocenioną jako bardzo podejrzana pokazujemy w trybie ścisłym (jak w Gmailu), dopóki
+  // Wiadomość ocenioną jako bardzo podejrzana pokazujemy w trybie ścisłym, dopóki
   // użytkownik nie uzna jej za bezpieczną.
   const strict = !!msg && !msg.dismissed && msg.risk?.level === "high";
   const markSafe = async (safe: boolean) => {
@@ -489,6 +535,10 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
             </>
           )}
         </ReaderBar>
+      )}
+      {notice}
+      {msg?.offline && (
+        <div className="banner" role="status"><span>Ta wiadomość pochodzi z pamięci tego urządzenia – nie masz połączenia. Załączniki, akcje i wysyłanie wymagają sieci.</span></div>
       )}
       {err && <p className="error pad" role="alert">{err}</p>}
       {note && <p className="hint pad" role="status">{note}</p>}
@@ -525,7 +575,7 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
                 <time>{fmtFull(msg.dateMs)}</time>
               </div>
               {role !== "sent" && role !== "drafts" && (
-                <MessageMeta m={toView(msg)} verifier="wp" loadSource={() => api.imapSource(account, folder, msg.uid)}
+                <MessageMeta m={toView(msg)} verifier={msg.verifier} loadSource={() => api.imapSource(account, folder, msg.uid)}
                   onMail={(to, sub, b) => onMail?.(to, sub, b)} />
               )}
               <PgpMessage key={"pgp" + msg.uid} m={toView(msg)} atts={msg.attachments} strict={strict}
@@ -559,17 +609,18 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
               <SheetGroup title="Oznacz">
                 <button aria-pressed={msg.starred} onClick={() => void act(msg.starred ? "unstar" : "star")}><ActIcon n="star" filled={msg.starred} /></button>
                 <PrioMenu itemKey={imapPrioKey(account, folder, msg.uid)} onError={(m) => setErr(m)} />
-                {role !== "sent" && role !== "drafts" && <MuteButton kind="i" account={account} item={msg.subject} onToast={(t) => setNote(t)} />}
+                {role !== "sent" && role !== "drafts" && <MuteButton account={account} item={msg.subject} onToast={(t) => setNote(t)} />}
               </SheetGroup>
               <SheetGroup title="Przenieś">
                 {!["inbox", "trash", "spam"].includes(role) && <SheetAct icon="inbox" label="Do odebranych" onClick={() => void act("inbox")} />}
                 {role === "spam" ? <SheetAct icon="notspam" label="To nie spam" onClick={() => void act("inbox")} /> : <SheetAct icon="spam" label="Spam" onClick={() => void act("spam")} />}
                 {!["spam", "sent", "drafts"].includes(role) && (
-                  <span data-keep="" className="sheet-keep"><SenderSpamButton kind="imap" account={account} email={emailOf(msg.from)} onError={(m) => setErr(m)} onDone={(n) => onSenderSpam?.(n)} /></span>
+                  <span data-keep="" className="sheet-keep"><SenderSpamButton account={account} email={emailOf(msg.from)} onError={(m) => setErr(m)} onDone={(n) => onSenderSpam?.(n)} /></span>
                 )}
               </SheetGroup>
               <SheetGroup title="Inne">
                 {onCalendar && <SheetAct icon="calendar" label="Do kalendarza" onClick={() => onCalendar(msg.subject, msg.text || "")} />}
+                {onSender && !["sent", "drafts"].includes(role) && <SheetAct icon="user" label="Nadawca" onClick={() => onSender(emailOf(msg.from))} />}
                 {!IS_ANDROID && <SheetAct icon="print" label="Drukuj / PDF" onClick={() => void printReader()} />}
                 <SheetAct icon="gear" label="Widok i tekst" onClick={() => toggleViewTools()} />
               </SheetGroup>
@@ -579,4 +630,4 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
       )}
     </main>
   );
-}
+});

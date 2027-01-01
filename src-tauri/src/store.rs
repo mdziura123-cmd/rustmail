@@ -1,27 +1,27 @@
-//! Lokalna baza SQLite (tryb offline). Włączana wyłącznie na życzenie użytkownika.
-//! UWAGA: baza NIE jest szyfrowana. Chroni ją tylko uprawnienia plików (katalog 0700, plik 0600)
-//! i ewentualne szyfrowanie dysku. Tokeny i hasła nigdy do niej nie trafiają (są w pęku kluczy).
+//! Lokalna, zaszyfrowana baza (SQLCipher): kolejka wysyłania, flagi, kalendarz, reguły, książka adresów
+//! i – wyłącznie na życzenie użytkownika – kopie otwieranych wiadomości (tryb offline).
+//! Klucz bazy i hasła do kont leżą w pęku kluczy systemu, nigdy obok bazy.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 
-use crate::gmail::{ThreadDetail, ThreadSummary};
-use crate::{dbkey, offline};
+use crate::dbkey;
 
 pub const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS threads (
-    id TEXT PRIMARY KEY,
-    last_date_ms INTEGER NOT NULL,
-    labels TEXT NOT NULL,
-    summary_json TEXT NOT NULL,
-    detail_json TEXT,
+CREATE TABLE IF NOT EXISTS mails (
+    account TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    uid INTEGER NOT NULL,
+    date_ms INTEGER NOT NULL,
+    row_json TEXT NOT NULL,
+    json TEXT NOT NULL,
     search_text TEXT NOT NULL,
-    updated_ms INTEGER NOT NULL
+    updated_ms INTEGER NOT NULL,
+    PRIMARY KEY (account, folder, uid)
 );
-CREATE INDEX IF NOT EXISTS threads_date ON threads (last_date_ms DESC);
 CREATE TABLE IF NOT EXISTS prio (key TEXT PRIMARY KEY, level INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS muted (key TEXT PRIMARY KEY, since_ms INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS contacts (email TEXT PRIMARY KEY, name TEXT NOT NULL, uses INTEGER NOT NULL, last_ms INTEGER NOT NULL);
@@ -74,85 +74,36 @@ CREATE TABLE IF NOT EXISTS imap_snoozed (
     wake_ms INTEGER NOT NULL,
     PRIMARY KEY (account, folder, uid)
 );
-CREATE TABLE IF NOT EXISTS snoozed (
-    account TEXT NOT NULL,
-    thread_id TEXT NOT NULL,
-    subject TEXT NOT NULL,
-    wake_ms INTEGER NOT NULL,
-    PRIMARY KEY (account, thread_id)
-);
 "#;
 
 /// Po awarii w trakcie wysyłania nie wiadomo, czy wiadomość wyszła – nie wysyłamy jej drugi raz sami.
 pub const RECOVER_OUTBOX: &str = "UPDATE outbox SET state = 'uncertain' WHERE state = 'sending'";
 pub const ENQUEUE: &str = r#"
-INSERT INTO outbox (created_ms, account, to_summary, subject, thread_id, draft_id, raw, state)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'queued')
+INSERT INTO outbox (created_ms, account, to_summary, subject, draft_id, raw, state)
+VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'queued')
 "#;
 pub const COUNT_OUTBOX: &str = "SELECT COUNT(*) FROM outbox";
 pub const LIST_OUTBOX: &str =
     "SELECT id, created_ms, to_summary, subject, state, error FROM outbox WHERE account = ?1 ORDER BY id";
 pub const NEXT_OUTBOX: &str =
-    "SELECT id, raw, thread_id, draft_id FROM outbox WHERE account = ?1 AND state = 'queued' ORDER BY id LIMIT 1";
+    "SELECT id, raw, draft_id FROM outbox WHERE account = ?1 AND state = 'queued' ORDER BY id LIMIT 1";
 pub const SET_OUTBOX_STATE: &str = "UPDATE outbox SET state = ?2, error = ?3 WHERE id = ?1 AND account = ?4";
 pub const RETRY_OUTBOX: &str =
     "UPDATE outbox SET state = 'queued', error = NULL WHERE id = ?1 AND account = ?2 AND state IN ('failed', 'uncertain')";
 pub const DELETE_OUTBOX: &str = "DELETE FROM outbox WHERE id = ?1 AND account = ?2";
 
-/// Podsumowanie z listy. Zapisany szczegół wątku zostaje tylko wtedy, gdy data ostatniej wiadomości się nie zmieniła.
-pub const UPSERT_SUMMARY: &str = r#"
-INSERT INTO threads (id, last_date_ms, labels, summary_json, detail_json, search_text, updated_ms)
-VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6)
-ON CONFLICT(id) DO UPDATE SET
-    detail_json = CASE WHEN threads.last_date_ms = excluded.last_date_ms THEN threads.detail_json ELSE NULL END,
-    search_text = CASE WHEN threads.last_date_ms = excluded.last_date_ms AND length(threads.search_text) > length(excluded.search_text)
-                       THEN threads.search_text ELSE excluded.search_text END,
-    last_date_ms = excluded.last_date_ms,
-    labels = excluded.labels,
-    summary_json = excluded.summary_json,
-    updated_ms = excluded.updated_ms
-"#;
-
-pub const SAVE_DETAIL: &str = r#"
-INSERT INTO threads (id, last_date_ms, labels, summary_json, detail_json, search_text, updated_ms)
-VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-ON CONFLICT(id) DO UPDATE SET
-    last_date_ms = excluded.last_date_ms,
-    labels = excluded.labels,
-    summary_json = excluded.summary_json,
-    detail_json = excluded.detail_json,
-    search_text = excluded.search_text,
-    updated_ms = excluded.updated_ms
-"#;
-
-pub const PRUNE_THREADS: &str = r#"
-DELETE FROM threads WHERE id NOT IN (SELECT id FROM threads ORDER BY last_date_ms DESC LIMIT ?1)
-"#;
-
-pub const PRUNE_DETAILS: &str = r#"
-UPDATE threads SET detail_json = NULL
-WHERE detail_json IS NOT NULL
-  AND id NOT IN (SELECT id FROM threads WHERE detail_json IS NOT NULL ORDER BY updated_ms DESC LIMIT ?1)
-"#;
-
-pub const INVALIDATE_DETAIL: &str = "UPDATE threads SET detail_json = NULL WHERE id = ?1";
-pub const DELETE_THREAD: &str = "DELETE FROM threads WHERE id = ?1";
-pub const HAS_THREAD: &str = "SELECT 1 FROM threads WHERE id = ?1";
-pub const GET_DETAIL: &str = "SELECT detail_json, labels FROM threads WHERE id = ?1 AND detail_json IS NOT NULL";
-pub const COUNT_THREADS: &str = "SELECT COUNT(*) FROM threads";
 pub const SET_META: &str = "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
 pub const GET_META: &str = "SELECT value FROM meta WHERE key = ?1";
 pub const DELETE_META: &str = "DELETE FROM meta WHERE key = ?1";
-pub const CLEAR_THREADS: &str = "DELETE FROM threads";
 
 const DB_FILE: &str = "rustmail.enc.db";
 const LEGACY_FILE: &str = "rustmail.db";
 const MAX_OUTBOX: i64 = 50;
 const MAX_OUTBOX_BYTES: usize = 30 * 1024 * 1024;
-const MAX_THREADS: i64 = 2000;
-const MAX_DETAILS: i64 = 200;
+const MAX_MAILS: i64 = 300;
+const MAX_SEARCH_TEXT: usize = 200_000;
 const KEY_ENABLED: &str = "offline_enabled";
-const KEY_HISTORY: &str = "history_id";
+const DELETE_META_LIKE: &str = "DELETE FROM meta WHERE key LIKE ?1";
 
 /// Nadpisuje plik zerami i usuwa go (na dyskach SSD nie daje to gwarancji fizycznego wymazania).
 fn wipe_and_remove(p: &Path) {
@@ -209,15 +160,6 @@ pub struct SchedItem {
     pub subject: String,
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SnoozeItem {
-    pub thread_id: String,
-    pub subject: String,
-    pub wake_ms: i64,
-}
-
-const START_PURGE: &str = "DELETE FROM meta WHERE key LIKE ?1";
 const MAX_SCHEDULED: i64 = 100;
 const MAX_SNOOZED: i64 = 500;
 
@@ -233,7 +175,6 @@ pub struct ImapSnoozeItem {
 pub struct QueuedMail {
     pub id: i64,
     pub raw: Vec<u8>,
-    pub thread_id: Option<String>,
     pub draft_id: Option<String>,
 }
 
@@ -242,8 +183,7 @@ pub struct QueuedMail {
 pub struct CacheStatus {
     pub available: bool,
     pub enabled: bool,
-    pub ready: bool,
-    pub threads: i64,
+    pub mails: i64,
     pub db_path: String,
 }
 
@@ -252,12 +192,13 @@ impl Store {
         Store { conn: Arc::new(Mutex::new(None)) }
     }
 
-    /// Otwiera (lub tworzy) zaszyfrowaną bazę w podanym katalogu. Przy błędzie zwraca wyłączony Store.
+    #[cfg(test)]
     pub fn open(dir: &Path, key: &str) -> Store {
         Self::open_with(dir, key, None)
     }
 
-    /// Jak `open`, ale z kluczem wyliczonym wcześniej (`dbkey::derive_raw`), gdy pasuje do tej bazy – dużo szybciej.
+    /// Otwiera (lub tworzy) zaszyfrowaną bazę w podanym katalogu. Przy błędzie zwraca wyłączony Store.
+    /// `raw`: klucz wyliczony wcześniej (`dbkey::derive_raw`); gdy pasuje do tej bazy, otwarcie jest dużo szybsze.
     pub fn open_with(dir: &Path, key: &str, raw: Option<&str>) -> Store {
         if let Some(raw) = raw.filter(|r| dbkey::valid_key(key) && Self::salt(dir).is_some_and(|s| dbkey::raw_matches(r, &s))) {
             let _ = crate::dbsafe::snapshot(dir, DB_FILE, env!("CARGO_PKG_VERSION"));
@@ -458,207 +399,127 @@ impl Store {
         self.meta(KEY_ENABLED).as_deref() == Some("1")
     }
 
-    pub fn history_id(&self) -> Option<String> {
-        self.meta(KEY_HISTORY)
-    }
-
-    /// Pamięć jest używana tylko po włączeniu i ustaleniu punktu odniesienia synchronizacji.
-    /// Dzięki temu nic nie trafia do bazy bez możliwości sprawdzenia, czy jest aktualne.
-    pub fn ready(&self) -> bool {
-        self.enabled() && self.history_id().is_some()
-    }
-
-    pub fn set_history_id(&self, id: &str) -> Result<(), String> {
-        self.set_meta(KEY_HISTORY, id)
-    }
-
-    /// Włączenie zaczyna od pustej bazy. Wyłączenie usuwa całą zapisaną treść.
+    /// Włączenie zaczyna od pustej pamięci. Wyłączenie usuwa całą zapisaną treść.
     pub fn set_enabled(&self, on: bool) -> Result<(), String> {
         self.clear()?;
         self.set_meta(KEY_ENABLED, if on { "1" } else { "0" })
     }
 
-    /// Usuwa wątki i punkt odniesienia synchronizacji (ustawienie włączenia zostaje).
+    /// Usuwa zapisane kopie wiadomości i list (ustawienie włączenia zostaje).
     pub fn clear(&self) -> Result<(), String> {
         self.with(|c| {
-            c.execute(CLEAR_THREADS, [])?;
-            c.execute(DELETE_META, [KEY_HISTORY])?;
-            c.execute(START_PURGE, ["start:g:%"])?;
+            c.execute("DELETE FROM mails", [])?;
+            c.execute(DELETE_META_LIKE, ["off:%"])?;
             // zwolnienie miejsca na dysku po usunięciu treści
             let _ = c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
             Ok(())
         })
     }
 
-    /// Usuwa wątki, ale zostawia punkt odniesienia (wywoływane przed ustawieniem nowego).
-    pub fn clear_threads(&self) -> Result<(), String> {
-        self.with(|c| c.execute(CLEAR_THREADS, []).map(|_| ()))
-    }
-
-    pub fn count(&self) -> i64 {
-        self.with(|c| c.query_row(COUNT_THREADS, [], |r| r.get::<_, i64>(0))).unwrap_or(0)
-    }
-
     pub fn status(&self, db_path: String) -> CacheStatus {
         CacheStatus {
             available: self.available(),
             enabled: self.enabled(),
-            ready: self.ready(),
-            threads: self.count(),
+            mails: self.with(|c| c.query_row("SELECT COUNT(*) FROM mails", [], |r| r.get::<_, i64>(0))).unwrap_or(0),
             db_path,
         }
     }
 
-    pub fn has_thread(&self, id: &str) -> bool {
-        self.with(|c| c.query_row(HAS_THREAD, [id], |_| Ok(())).optional()).ok().flatten().is_some()
-    }
-
-    pub fn put_summaries(&self, items: &[ThreadSummary]) -> Result<(), String> {
-        if items.is_empty() {
-            return Ok(());
-        }
+    /// Kopia otwartej wiadomości. Zostaje najwyżej `MAX_MAILS` ostatnio otwieranych.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mail_put(&self, account: &str, folder: &str, uid: u32, date_ms: i64, row_json: &str, json: &str, text: &str) -> Result<(), String> {
+        let text: String = text.chars().take(MAX_SEARCH_TEXT).collect::<String>().to_lowercase();
         self.with(|c| {
-            let tx = c.unchecked_transaction()?;
-            let now = now_ms();
-            for t in items {
-                let json = match serde_json::to_string(t) {
-                    Ok(j) => j,
-                    Err(_) => continue,
-                };
-                let text = offline::build_search_text(&[&t.subject, &t.participants, &t.snippet], 2000);
-                tx.execute(
-                    UPSERT_SUMMARY,
-                    params![t.id, t.last_date_ms, offline::labels_column(&t.labels), json, text, now],
-                )?;
-            }
-            tx.execute(PRUNE_THREADS, [MAX_THREADS])?;
-            tx.commit()
-        })
-    }
-
-    pub fn put_detail(&self, d: &ThreadDetail, summary: &ThreadSummary) -> Result<(), String> {
-        let detail_json = serde_json::to_string(d).map_err(|e| e.to_string())?;
-        let summary_json = serde_json::to_string(summary).map_err(|e| e.to_string())?;
-        let mut parts: Vec<String> = vec![d.subject.clone(), summary.participants.clone()];
-        for m in &d.messages {
-            parts.push(format!("{} {} {} {}", m.from, m.from_email, m.to, m.cc));
-            parts.push(m.body.clone());
-        }
-        let refs: Vec<&str> = parts.iter().map(|s| s.as_str()).collect();
-        let text = offline::build_search_text(&refs, offline::MAX_SEARCH_TEXT);
-        self.with(|c| {
-            let tx = c.unchecked_transaction()?;
-            tx.execute(
-                SAVE_DETAIL,
-                params![
-                    d.id,
-                    summary.last_date_ms,
-                    offline::labels_column(&d.labels),
-                    summary_json,
-                    detail_json,
-                    text,
-                    now_ms()
-                ],
+            c.execute(
+                "INSERT OR REPLACE INTO mails (account, folder, uid, date_ms, row_json, json, search_text, updated_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![account, folder, uid as i64, date_ms, row_json, json, text, now_ms()],
             )?;
-            tx.execute(PRUNE_THREADS, [MAX_THREADS])?;
-            tx.execute(PRUNE_DETAILS, [MAX_DETAILS])?;
-            tx.commit()
+            c.execute(
+                "DELETE FROM mails WHERE rowid NOT IN (SELECT rowid FROM mails ORDER BY updated_ms DESC LIMIT ?1)",
+                [MAX_MAILS],
+            )
+            .map(|_| ())
         })
     }
 
-    pub fn invalidate_detail(&self, id: &str) -> Result<(), String> {
-        self.with(|c| c.execute(INVALIDATE_DETAIL, [id]).map(|_| ()))
-    }
-
-    pub fn delete_thread(&self, id: &str) -> Result<(), String> {
-        self.with(|c| c.execute(DELETE_THREAD, [id]).map(|_| ()))
-    }
-
-    pub fn get_detail(&self, id: &str) -> Option<ThreadDetail> {
-        let (json, labels) = self
-            .with(|c| c.query_row(GET_DETAIL, [id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).optional())
-            .ok()
-            .flatten()?;
-        let mut d: ThreadDetail = serde_json::from_str(&json).ok()?;
-        // Flagi zawsze z aktualnej kolumny etykiet (mogły się zmienić po zapisie szczegółów).
-        d.unread = offline::has_label(&labels, "UNREAD");
-        d.starred = offline::has_label(&labels, "STARRED");
-        d.in_inbox = offline::has_label(&labels, "INBOX");
-        d.in_spam = offline::has_label(&labels, "SPAM");
-        d.in_trash = offline::has_label(&labels, "TRASH");
-        d.is_draft = offline::has_label(&labels, "DRAFT");
-        Some(d)
-    }
-
-    fn query_summaries(&self, sql: &str, args: Vec<String>) -> Result<Vec<ThreadSummary>, String> {
+    pub fn mail_get(&self, account: &str, folder: &str, uid: u32) -> Option<String> {
         self.with(|c| {
-            let mut st = c.prepare(sql)?;
-            let rows = st.query_map(params_from_iter(args.iter()), |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            c.query_row("SELECT json FROM mails WHERE account = ?1 AND folder = ?2 AND uid = ?3", params![account, folder, uid as i64], |r| r.get(0))
+                .optional()
+        })
+        .ok()
+        .flatten()
+    }
+
+    /// Szukanie w zapisanych kopiach folderu: muszą wystąpić wszystkie słowa. Zwraca wiersze listy (JSON), od najnowszych.
+    pub fn mail_search(&self, account: &str, folder: &str, query: &str) -> Result<Vec<String>, String> {
+        let words: Vec<String> = query.to_lowercase().split_whitespace().take(10).map(str::to_string).collect();
+        if words.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.with(|c| {
+            let mut st = c.prepare("SELECT row_json, search_text FROM mails WHERE account = ?1 AND folder = ?2 ORDER BY date_ms DESC")?;
+            let rows = st.query_map(params![account, folder], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
             let mut out = Vec::new();
             for row in rows {
-                let (json, labels) = row?;
-                if let Ok(mut s) = serde_json::from_str::<ThreadSummary>(&json) {
-                    s.unread = offline::has_label(&labels, "UNREAD");
-                    s.starred = offline::has_label(&labels, "STARRED");
-                    out.push(s);
+                let (json, text) = row?;
+                if words.iter().all(|w| text.contains(w.as_str())) {
+                    out.push(json);
                 }
             }
             Ok(out)
         })
     }
 
-    /// Lista folderu z pamięci podręcznej (od najnowszych). Folder „suspicious” filtruje wg zapisanej oceny.
-    pub fn list_folder(&self, folder: &str, offset: usize, limit: usize) -> Result<Vec<ThreadSummary>, String> {
-        let f = offline::folder_filter(folder).ok_or_else(|| "Nieznany folder.".to_string())?;
-        let mut clauses: Vec<String> = Vec::new();
-        let mut args: Vec<String> = Vec::new();
-        for l in f.must {
-            clauses.push("labels LIKE ? ESCAPE '\\'".to_string());
-            args.push(offline::label_pattern(l));
-        }
-        for l in f.must_not {
-            clauses.push("labels NOT LIKE ? ESCAPE '\\'".to_string());
-            args.push(offline::label_pattern(l));
-        }
-        let where_sql = if clauses.is_empty() { "1".to_string() } else { clauses.join(" AND ") };
-        let suspicious = folder == "suspicious";
-        let sql = if suspicious {
-            format!("SELECT summary_json, labels FROM threads WHERE {where_sql} ORDER BY last_date_ms DESC LIMIT 1000")
-        } else {
-            format!(
-                "SELECT summary_json, labels FROM threads WHERE {where_sql} ORDER BY last_date_ms DESC LIMIT {} OFFSET {}",
-                limit.min(200),
-                offset
-            )
-        };
-        let rows = self.query_summaries(&sql, args)?;
-        if suspicious {
-            return Ok(rows.into_iter().filter(|t| t.risk.level != "none").skip(offset).take(limit).collect());
-        }
-        Ok(rows)
+    /// Ostatnio pobrana lista folderu (albo lista folderów) do pokazania bez połączenia.
+    pub fn off_get(&self, account: &str, what: &str) -> Option<String> {
+        self.meta(&format!("off:{account}:{what}"))
     }
 
-    /// Wyszukiwanie lokalne: wszystkie słowa muszą wystąpić (temat, uczestnicy, treść zapisanych wątków).
-    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<ThreadSummary>, String> {
-        let tokens = offline::search_tokens(query);
-        if tokens.is_empty() {
-            return Ok(vec![]);
-        }
-        let mut clauses: Vec<String> = vec![
-            "labels NOT LIKE ? ESCAPE '\\'".to_string(),
-            "labels NOT LIKE ? ESCAPE '\\'".to_string(),
-        ];
-        let mut args: Vec<String> = vec![offline::label_pattern("SPAM"), offline::label_pattern("TRASH")];
-        for t in &tokens {
-            clauses.push("search_text LIKE ? ESCAPE '\\'".to_string());
-            args.push(offline::like_pattern(t));
-        }
-        let sql = format!(
-            "SELECT summary_json, labels FROM threads WHERE {} ORDER BY last_date_ms DESC LIMIT {}",
-            clauses.join(" AND "),
-            limit.min(100)
-        );
-        self.query_summaries(&sql, args)
+    pub fn off_put(&self, account: &str, what: &str, json: &str) -> Result<(), String> {
+        self.set_meta(&format!("off:{account}:{what}"), json)
+    }
+
+    /// Usuwa z tego urządzenia treść poczty usuwanego konta.
+    pub fn mail_purge(&self, account: &str) -> Result<(), String> {
+        let pat = format!("off:{}:%", account.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        self.with(|c| {
+            c.execute("DELETE FROM mails WHERE account = ?1", [account])?;
+            c.execute("DELETE FROM meta WHERE key LIKE ?1 ESCAPE '\\'", [pat]).map(|_| ())
+        })
+    }
+
+    /// Jednorazowe sprzątanie po usuniętej obsłudze Gmaila (API Google). Niewysłane i zaplanowane wiadomości nie giną:
+    /// trafiają do kolejki konta `imap:adres` jako niewysłane, więc po dodaniu tego adresu przez IMAP można je wysłać
+    /// jednym kliknięciem (nic nie wychodzi samo). Zwraca (do kogo, temat) tych wiadomości.
+    pub fn gmail_detach(&self) -> Result<Vec<(String, String)>, String> {
+        const WHY: &str = "Logowanie przez Google zostało usunięte z RustMail. Sprawdź wiadomość i wyślij ją ponownie.";
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            tx.execute(
+                "INSERT INTO outbox (created_ms, account, to_summary, subject, raw, state) \
+                 SELECT ?1, account, to_summary, subject, raw, 'failed' FROM scheduled WHERE account NOT LIKE 'imap:%'",
+                [now_ms()],
+            )?;
+            tx.execute("DELETE FROM scheduled WHERE account NOT LIKE 'imap:%'", [])?;
+            let waiting = {
+                let mut st = tx.prepare("SELECT to_summary, subject FROM outbox WHERE account NOT LIKE 'imap:%' ORDER BY id")?;
+                let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                rows.collect::<Result<Vec<(String, String)>, _>>()?
+            };
+            tx.execute(
+                "UPDATE outbox SET account = 'imap:' || lower(account), thread_id = NULL, draft_id = NULL, state = 'failed', error = ?1 \
+                 WHERE account NOT LIKE 'imap:%'",
+                [WHY],
+            )?;
+            tx.execute("DELETE FROM prio WHERE key LIKE 'g:%'", [])?;
+            tx.execute("DELETE FROM muted WHERE key LIKE 'g:%'", [])?;
+            tx.execute("DELETE FROM meta WHERE key = 'history_id' OR key LIKE 'start:g:%'", [])?;
+            tx.execute_batch("DROP TABLE IF EXISTS threads; DROP TABLE IF EXISTS snoozed;")?;
+            tx.commit()?;
+            let _ = c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            Ok(waiting)
+        })
     }
 
     // ---------- Kolejka wysyłania (działa niezależnie od trybu offline) ----------
@@ -669,7 +530,6 @@ impl Store {
         account: &str,
         to: &str,
         subject: &str,
-        thread_id: Option<&str>,
         draft_id: Option<&str>,
         raw: &[u8],
     ) -> Result<i64, String> {
@@ -682,7 +542,7 @@ impl Store {
             if n >= MAX_OUTBOX {
                 return Err(rusqlite::Error::InvalidParameterName("kolejka pełna".to_string()));
             }
-            c.execute(ENQUEUE, params![now_ms(), account, to, subject, thread_id, draft_id, raw])?;
+            c.execute(ENQUEUE, params![now_ms(), account, to, subject, draft_id, raw])?;
             Ok(c.last_insert_rowid())
         })
         .map_err(|e| if e.contains("kolejka pełna") { "Kolejka wysyłania jest pełna (50 wiadomości).".to_string() } else { e })
@@ -697,7 +557,6 @@ impl Store {
         send_at_ms: i64,
         to: &str,
         subject: &str,
-        thread_id: Option<&str>,
         draft_id: Option<&str>,
         raw: &[u8],
     ) -> Result<i64, String> {
@@ -710,8 +569,8 @@ impl Store {
                 return Err(rusqlite::Error::InvalidParameterName("za dużo zaplanowanych".to_string()));
             }
             c.execute(
-                "INSERT INTO scheduled (send_at, account, to_summary, subject, thread_id, draft_id, raw) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![send_at_ms, account, to, subject, thread_id, draft_id, raw],
+                "INSERT INTO scheduled (send_at, account, to_summary, subject, draft_id, raw) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![send_at_ms, account, to, subject, draft_id, raw],
             )?;
             Ok(c.last_insert_rowid())
         })
@@ -737,7 +596,7 @@ impl Store {
             let tx = c.unchecked_transaction()?;
             let mut keys: Vec<String> = Vec::new();
             {
-                let mut st = tx.prepare("SELECT id, account, to_summary, subject, thread_id, draft_id, raw FROM scheduled WHERE send_at <= ?1 ORDER BY send_at, id")?;
+                let mut st = tx.prepare("SELECT id, account, to_summary, subject, draft_id, raw FROM scheduled WHERE send_at <= ?1 ORDER BY send_at, id")?;
                 let due = st
                     .query_map([now], |r| {
                         Ok((
@@ -746,13 +605,12 @@ impl Store {
                             r.get::<_, String>(2)?,
                             r.get::<_, String>(3)?,
                             r.get::<_, Option<String>>(4)?,
-                            r.get::<_, Option<String>>(5)?,
-                            r.get::<_, Vec<u8>>(6)?,
+                            r.get::<_, Vec<u8>>(5)?,
                         ))
                     })?
                     .collect::<Result<Vec<_>, _>>()?;
-                for (id, account, to, subject, thread, draft, raw) in due {
-                    tx.execute(ENQUEUE, params![now, account, to, subject, thread, draft, raw])?;
+                for (id, account, to, subject, draft, raw) in due {
+                    tx.execute(ENQUEUE, params![now, account, to, subject, draft, raw])?;
                     tx.execute("DELETE FROM scheduled WHERE id = ?1", [id])?;
                     if !keys.contains(&account) {
                         keys.push(account);
@@ -895,34 +753,6 @@ impl Store {
         self.with(|c| c.execute("DELETE FROM rules WHERE id = ?1", [id]).map(|_| ()))
     }
 
-    // ---------- odłożone wiadomości (Gmail) ----------
-
-    pub fn snooze_add(&self, account: &str, thread_id: &str, subject: &str, wake_ms: i64) -> Result<(), String> {
-        self.with(|c| {
-            let n: i64 = c.query_row("SELECT COUNT(*) FROM snoozed", [], |r| r.get(0))?;
-            if n >= MAX_SNOOZED {
-                return Err(rusqlite::Error::InvalidParameterName("za dużo odłożonych".to_string()));
-            }
-            c.execute(
-                "INSERT INTO snoozed (account, thread_id, subject, wake_ms) VALUES (?1, ?2, ?3, ?4) \
-                 ON CONFLICT(account, thread_id) DO UPDATE SET wake_ms = excluded.wake_ms, subject = excluded.subject",
-                params![account, thread_id, subject, wake_ms],
-            )
-            .map(|_| ())
-        })
-        .map_err(|e| if e.contains("za dużo odłożonych") { "Odłożono już 500 wiadomości.".to_string() } else { e })
-    }
-
-    pub fn snooze_list(&self, account: &str, due_before: Option<i64>) -> Result<Vec<SnoozeItem>, String> {
-        self.with(|c| {
-            let mut st = c.prepare("SELECT thread_id, subject, wake_ms FROM snoozed WHERE account = ?1 AND wake_ms <= ?2 ORDER BY wake_ms")?;
-            let rows = st.query_map(params![account, due_before.unwrap_or(i64::MAX)], |r| {
-                Ok(SnoozeItem { thread_id: r.get(0)?, subject: r.get(1)?, wake_ms: r.get(2)? })
-            })?;
-            rows.collect::<Result<Vec<_>, _>>()
-        })
-    }
-
     // ---------- odłożone wiadomości IMAP (lokalnie ukrywane do wskazanej pory) ----------
 
     pub fn imap_snooze_add(&self, account: &str, folder: &str, uid: u32, subject: &str, wake_ms: i64) -> Result<(), String> {
@@ -965,10 +795,6 @@ impl Store {
         self.with(|c| c.execute("DELETE FROM imap_snoozed WHERE account = ?1 AND folder = ?2 AND uid = ?3", params![account, folder, uid as i64]).map(|_| ()))
     }
 
-    pub fn snooze_delete(&self, account: &str, thread_id: &str) -> Result<(), String> {
-        self.with(|c| c.execute("DELETE FROM snoozed WHERE account = ?1 AND thread_id = ?2", params![account, thread_id]).map(|_| ()))
-    }
-
     pub fn list_outbox(&self, account: &str) -> Result<Vec<OutboxItem>, String> {
         self.with(|c| {
             let mut st = c.prepare(LIST_OUTBOX)?;
@@ -992,7 +818,7 @@ impl Store {
             let tx = c.unchecked_transaction()?;
             let item = tx
                 .query_row(NEXT_OUTBOX, [account], |r| {
-                    Ok(QueuedMail { id: r.get(0)?, raw: r.get(1)?, thread_id: r.get(2)?, draft_id: r.get(3)? })
+                    Ok(QueuedMail { id: r.get(0)?, raw: r.get(1)?, draft_id: r.get(2)? })
                 })
                 .optional()?;
             if let Some(m) = &item {
@@ -1235,10 +1061,60 @@ mod raw_key_tests {
         let bad = format!("{}{}", "0".repeat(64), &raw[64..]);
         let s = Store::open_with(&dir, &key, Some(&bad));
         assert_eq!(s.start_get("i:a").as_deref(), Some("[2]"));
-        s.start_put("g:b", "[]").unwrap();
+        s.off_put("a", "INBOX", "[]").unwrap();
         s.clear().unwrap();
-        assert_eq!((s.start_get("g:b"), s.start_get("i:a").is_some()), (None, true));
+        assert_eq!((s.off_get("a", "INBOX"), s.start_get("i:a").is_some()), (None, true));
         assert!(!dir.join(format!("{DB_FILE}.unreadable")).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod mail_tests {
+    use super::*;
+
+    fn open(name: &str) -> (Store, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("rm-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        (Store::open(&dir, &"k".repeat(43)), dir)
+    }
+
+    #[test]
+    fn offline_copies_are_found_and_removed_with_the_account() {
+        let (s, dir) = open("off");
+        s.mail_put("a_b@x.pl", "INBOX", 7, 10, "R7", "J7", "Faktura za GAZ").unwrap();
+        s.mail_put("a_b@x.pl", "INBOX", 8, 20, "R8", "J8", "gaz ziemny").unwrap();
+        s.mail_put("c@x.pl", "INBOX", 7, 10, "R", "J", "gaz").unwrap();
+        s.off_put("a_b@x.pl", "INBOX", "L").unwrap();
+        s.off_put("aXb@x.pl", "INBOX", "L").unwrap();
+        assert_eq!(s.mail_get("a_b@x.pl", "INBOX", 7).as_deref(), Some("J7"));
+        assert_eq!(s.mail_search("a_b@x.pl", "INBOX", "Gaz").unwrap(), ["R8", "R7"]);
+        assert_eq!(s.mail_search("a_b@x.pl", "INBOX", "faktura gaz").unwrap(), ["R7"]);
+        s.mail_purge("a_b@x.pl").unwrap();
+        assert!(s.mail_get("a_b@x.pl", "INBOX", 7).is_none() && s.off_get("a_b@x.pl", "INBOX").is_none());
+        assert!(s.mail_get("c@x.pl", "INBOX", 7).is_some() && s.off_get("aXb@x.pl", "INBOX").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gmail_leftovers_keep_unsent_mail_but_never_send_it_alone() {
+        let (s, dir) = open("gone");
+        s.enqueue("Ja@gmail.com", "ala@x.pl", "Cześć", Some("d"), b"raw").unwrap();
+        s.sched_add("ja@gmail.com", 1, "ola@x.pl", "Później", None, b"raw2").unwrap();
+        s.enqueue("imap:b@wp.pl", "c@x.pl", "Inne", None, b"raw3").unwrap();
+        s.prio_set("g:ja@gmail.com:1", 1).unwrap();
+        s.prio_set("i:b@wp.pl:INBOX:1", 1).unwrap();
+        assert_eq!(s.gmail_detach().unwrap().len(), 2);
+        let k = "imap:ja@gmail.com";
+        assert!(s.list_outbox(k).unwrap().iter().all(|i| i.state == "failed"));
+        assert!(s.claim_next(k).unwrap().is_none());
+        let id = s.list_outbox(k).unwrap()[0].id;
+        s.retry_outbox(k, id).unwrap();
+        let m = s.claim_next(k).unwrap().unwrap();
+        assert!(m.draft_id.is_none() && !m.raw.is_empty());
+        assert_eq!(s.list_outbox("imap:b@wp.pl").unwrap()[0].state, "queued");
+        assert_eq!(s.prio_list(10).unwrap().len(), 1);
+        assert!(s.gmail_detach().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

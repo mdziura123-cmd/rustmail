@@ -7,11 +7,10 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use mailparse::{DispositionType, MailHeaderMap, ParsedMail};
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::AppHandle;
 
-use crate::auth::{self, AppState};
 use crate::pgp::{self, Key, SigInfo};
-use crate::{gmail, imap_io, secrets};
+use crate::imap_io;
 
 const MAX_DECRYPTED_ATTACHMENTS: usize = 40 * 1024 * 1024;
 
@@ -121,13 +120,6 @@ pub async fn pgp_import(text: Option<String>, data_base64: Option<String>) -> Re
     blocking(move || import_bytes(data)).await
 }
 
-/// Import klucza z załącznika wiadomości Gmail.
-#[tauri::command]
-pub async fn pgp_import_gmail_att(state: State<'_, AppState>, message_id: String, attachment_id: String) -> Result<ImportView, String> {
-    let data = gmail::download_attachment(&state, &message_id, &attachment_id).await?;
-    blocking(move || import_bytes(data)).await
-}
-
 /// Import klucza z załącznika wiadomości IMAP (numer jak przy pobieraniu załącznika).
 #[tauri::command]
 pub async fn pgp_import_imap_att(account: String, folder: String, uid: u32, index: u32) -> Result<ImportView, String> {
@@ -183,7 +175,7 @@ pub struct RecipientCheck {
 fn sender_address(account: Option<&str>) -> Result<String, String> {
     match account {
         Some(a) if !a.is_empty() => Ok(a.trim().to_ascii_lowercase()),
-        _ => Ok(secrets::get(auth::KEY_EMAIL)?.ok_or("Nie jesteś zalogowany.")?),
+        _ => Err("Wybierz konto, z którego wysyłasz.".to_string()),
     }
 }
 
@@ -356,7 +348,7 @@ pub fn open_raw(raw: &[u8], passphrase: Option<&str>) -> Result<Opened, String> 
         let mut probe = Opened::default();
         let mut total = 0usize;
         walk(&mail, &mut probe, &mut total);
-        let text = if probe.text.is_empty() { crate::gmail::strip_html(&probe.html) } else { probe.text };
+        let text = if probe.text.is_empty() { crate::mailtext::strip_html(&probe.html) } else { probe.text };
         if let Some(block) = pgp::extract_armor(&text, "PGP MESSAGE") {
             out.kind = "encrypted".to_string();
             let d = g.decrypt(block.as_bytes(), passphrase)?;
@@ -375,12 +367,6 @@ pub fn open_raw(raw: &[u8], passphrase: Option<&str>) -> Result<Opened, String> 
     out.text = out.text.chars().take(500_000).collect();
     out.html = out.html.chars().take(1_500_000).collect();
     Ok(out)
-}
-
-#[tauri::command]
-pub async fn pgp_open_gmail(state: State<'_, AppState>, message_id: String, passphrase: Option<String>) -> Result<Opened, String> {
-    let raw = gmail::message_source(&state, &message_id).await?;
-    blocking(move || open_raw(&raw, passphrase.as_deref())).await
 }
 
 #[tauri::command]

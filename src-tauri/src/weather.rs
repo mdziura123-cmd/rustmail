@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tauri::State;
 
-use crate::auth::AppState;
+use crate::net::AppState;
 
 const GEO_URL: &str = "https://geocoding-api.open-meteo.com/v1/search";
 const FORECAST_URL: &str = "https://api.open-meteo.com/v1/forecast";

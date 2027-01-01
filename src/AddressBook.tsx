@@ -36,7 +36,7 @@ export function AddressBook() {
           api.contactsHarvest().then((n) => { setNote(`Uzupełniono z poczty: ${n} adresów.`); void load(); })
             .catch((x) => setErr(errText(x))).finally(() => setBusy(false));
         }}>{busy ? "Szukam adresów…" : "Uzupełnij z poczty"}</button>
-        <span className="hint">Szuka adresów w ostatnich wiadomościach odebranych i wysłanych (Gmail i WP).</span>
+        <span className="hint">Szuka adresów w ostatnich wiadomościach odebranych i wysłanych ze wszystkich kont.</span>
       </div>
       {note && <p role="status">{note}</p>}
       {err && <p className="error" role="alert">{err}</p>}

@@ -50,7 +50,7 @@ export function AndroidNotify({ on, content, onToggle, onContent }: {
 }
 
 const MODES: { id: BgMode; label: string; desc: string }[] = [
-  { id: "instant", label: "Powiadamiaj od razu", desc: "Stałe połączenie z serwerem. Android pokazuje wtedy ciche powiadomienie „RustMail czeka na nową pocztę”; zużywa najwięcej baterii. Gmail jest sprawdzany co ok. 10 minut." },
+  { id: "instant", label: "Powiadamiaj od razu", desc: "Stałe połączenie z serwerem. Android pokazuje wtedy ciche powiadomienie „RustMail czeka na nową pocztę”; zużywa najwięcej baterii." },
   { id: "periodic", label: "Sprawdzaj co ok. 15 minut", desc: "Bez stałego powiadomienia. Android może opóźnić sprawdzenie, gdy telefon leży nieużywany." },
   { id: "hourly", label: "Sprawdzaj co ok. godzinę", desc: "Najlżejsze dla baterii spośród trybów z powiadomieniami." },
   { id: "off", label: "Nie sprawdzaj", desc: "Nową pocztę zobaczysz po otwarciu aplikacji." },

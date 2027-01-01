@@ -1,4 +1,4 @@
-//! Filtr spamu – część łącząca czystą logikę (`spam.rs`) z plikami, siecią i Gmailem:
+//! Filtr spamu – część łącząca czystą logikę (`spam.rs`) z plikami i siecią:
 //! ustawienia, model Bayesa, dziennik, pobieranie list domen oraz skanowanie skrzynki.
 
 use std::collections::HashSet;
@@ -9,12 +9,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
-use crate::auth::AppState;
 use crate::blocklist::{self, Rules};
 use crate::spam::{self, Decision, Mode, Model, Vote};
 use crate::blobmig::{self, BlobDb};
 use crate::store::Store;
-use crate::{dismissed, gmail};
+use crate::dismissed;
 
 const LIST_MAX_AGE: Duration = Duration::from_secs(24 * 3600);
 const LIST_MAX_BYTES: usize = 40 * 1024 * 1024;
@@ -23,9 +22,6 @@ const SEEN_CAP: usize = 3_000;
 const LOG_CAP: usize = 100;
 /// Najwyżej tyle znaków treści wiadomości trafia do dziennika (ogranicza ilość poufnych danych na dysku).
 const LOG_SNIPPET_CHARS: usize = 80;
-const MAX_MOVES_PER_SCAN: usize = 50;
-const DETAIL_BUDGET_AUTO: usize = 10;
-const DETAIL_BUDGET_MANUAL: usize = 40;
 
 /// (id, nazwa, adres). Adresy są stałe – aplikacja nie pobiera niczego spod adresów podanych z zewnątrz.
 pub const PROVIDERS: &[(&str, &str, &str)] = &[
@@ -139,13 +135,10 @@ pub fn load_config(app: &AppHandle) -> Config {
     clean_config(serde_json::from_str(&text).unwrap_or_default())
 }
 
-pub fn save_config(app: &AppHandle, st: &SpamState, c: Config) -> Result<Config, String> {
+pub fn save_config(app: &AppHandle, c: Config) -> Result<Config, String> {
     let c = clean_config(c);
     let json = serde_json::to_string_pretty(&c).map_err(|e| e.to_string())?;
     blob_save(app, KEY_SETTINGS, &dir(app)?.join("spam_settings.json"), &json)?;
-    if let Ok(mut k) = st.last_key.lock() {
-        *k = None; // po zmianie ustawień skrzynka zostanie sprawdzona od nowa
-    }
     Ok(c)
 }
 
@@ -169,7 +162,6 @@ pub struct SpamState {
     model: Mutex<Option<Model>>,
     list: Mutex<Option<LoadedList>>,
     seen: Mutex<Seen>,
-    pub last_key: Mutex<Option<(u32, u32)>>,
     busy: tokio::sync::Mutex<()>,
 }
 
@@ -271,6 +263,31 @@ pub struct LogEntry {
     pub reason: String,
     /// Czy użytkownik może jeszcze coś z tym zrobić (przywrócić / zdecydować).
     pub open: bool,
+    /// Gdzie leży wiadomość (do przywrócenia albo przeniesienia z dziennika). Puste w starych wpisach.
+    #[serde(default)]
+    pub account: String,
+    #[serde(default)]
+    pub folder: String,
+    #[serde(default)]
+    pub uid: u32,
+}
+
+impl LogEntry {
+    fn of(c: &ImapCand, action: &str, reason: String, folder: &str, uid: u32) -> LogEntry {
+        LogEntry {
+            id: c.key.clone(),
+            ts: now_ms(),
+            action: action.to_string(),
+            subject: c.subject.clone(),
+            sender: c.from.clone(),
+            snippet: c.detail.as_ref().map(|d| d.text.chars().take(LOG_SNIPPET_CHARS).collect()).unwrap_or_default(),
+            reason,
+            open: uid > 0,
+            account: c.account.clone(),
+            folder: folder.to_string(),
+            uid,
+        }
+    }
 }
 
 fn log_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -281,7 +298,8 @@ pub fn read_log(app: &AppHandle) -> Vec<LogEntry> {
     log_path(app)
         .ok()
         .and_then(|p| blob_load(app, KEY_LOG, &p))
-        .and_then(|t| serde_json::from_str(&t).ok())
+        .and_then(|t| serde_json::from_str::<Vec<LogEntry>>(&t).ok())
+        .map(|v| v.into_iter().map(|mut e| { e.open &= e.uid > 0; e }).collect())
         .unwrap_or_default()
 }
 
@@ -312,20 +330,6 @@ fn log_close(app: &AppHandle, id: &str, action: &str) {
     if changed {
         write_log(app, &v);
     }
-}
-
-#[derive(Serialize, Clone, Debug)]
-pub struct FlagInfo {
-    pub id: String,
-    pub reason: String,
-}
-
-pub fn open_flags(app: &AppHandle) -> Vec<FlagInfo> {
-    read_log(app)
-        .into_iter()
-        .filter(|e| e.open && e.action == "flagged")
-        .map(|e| FlagInfo { id: e.id, reason: e.reason })
-        .collect()
 }
 
 // ---------- Listy domen ----------
@@ -498,53 +502,6 @@ pub fn train_items(app: &AppHandle, st: &SpamState, items: &[TrainItem], is_spam
     changed
 }
 
-#[derive(Serialize)]
-pub struct BootstrapResult {
-    pub spam: usize,
-    pub ham: usize,
-}
-
-/// Uczy model na Twojej poczcie: do 100 wątków ze Spamu (jako spam) i do 100 przeczytanych wątków ze skrzynki
-/// odbiorczej bez ostrzeżeń (jako zwykła poczta).
-pub async fn bootstrap(app: &AppHandle, st: &SpamState, gm: &AppState, email: &str) -> Result<BootstrapResult, String> {
-    let _g = st.busy.lock().await;
-    let (safe, rules) = filters_data(app)?;
-    let filters = gmail::Filters { dismissed: &safe, rules: &rules };
-    let mut spam_items: Vec<TrainItem> = Vec::new();
-    let mut ham_items: Vec<TrainItem> = Vec::new();
-    for folder in ["spam", "inbox"] {
-        let mut token: Option<String> = None;
-        for _ in 0..5 {
-            let page = gmail::list_threads(gm, folder, token.clone(), email, &filters).await?;
-            for t in &page.threads {
-                let item = TrainItem { id: t.id.clone(), subject: t.subject.clone(), snippet: t.snippet.clone(), participants: t.participants.clone() };
-                if folder == "spam" {
-                    spam_items.push(item);
-                } else if !t.unread && t.risk.level == "none" && !t.dismissed {
-                    ham_items.push(item);
-                }
-            }
-            token = page.next_page_token;
-            if token.is_none() {
-                break;
-            }
-        }
-    }
-    let (ns, nh) = (spam_items.len(), ham_items.len());
-    with_model(app, st, |m| {
-        for it in spam_items.iter().filter(|i| valid_id(&i.id)) {
-            m.train(&it.id, &spam::tokenize(&it.subject, &it.snippet, &it.participants), true);
-        }
-        for it in ham_items.iter().filter(|i| valid_id(&i.id)) {
-            m.train(&it.id, &spam::tokenize(&it.subject, &it.snippet, &it.participants), false);
-        }
-    });
-    save_model(app, st);
-    Ok(BootstrapResult { spam: ns, ham: nh })
-}
-
-// ---------- Skanowanie ----------
-
 pub(crate) fn filters_data(app: &AppHandle) -> Result<(HashSet<String>, Rules), String> {
     let d = dir(app)?;
     let safe = dismissed::load(&d.join("dismissed.txt"));
@@ -563,170 +520,6 @@ fn engine_label(e: &str) -> &'static str {
 
 fn join_reasons(votes: &[Vote]) -> String {
     votes.iter().map(|v| format!("{}: {}", engine_label(v.engine), v.reason)).collect::<Vec<_>>().join(" • ")
-}
-
-#[derive(Serialize, Default, Debug)]
-pub struct ScanOutcome {
-    pub moved: usize,
-    pub flagged: usize,
-    pub checked: usize,
-    pub notes: Vec<String>,
-}
-
-/// Sprawdza skrzynkę odbiorczą. `pages` = ile stron po 20 wątków, `only_unread` = tylko nieprzeczytane (skanowanie
-/// automatyczne nie rusza przeczytanych wiadomości).
-pub async fn scan(
-    app: &AppHandle,
-    st: &SpamState,
-    gm: &AppState,
-    email: &str,
-    pages: usize,
-    only_unread: bool,
-) -> Result<ScanOutcome, String> {
-    let cfg = load_config(app);
-    let mode = Mode::parse(&cfg.mode);
-    let mut out = ScanOutcome::default();
-    if mode == Mode::Off {
-        return Ok(out);
-    }
-    let _g = st.busy.lock().await;
-    let (safe, rules) = filters_data(app)?;
-    let filters = gmail::Filters { dismissed: &safe, rules: &rules };
-
-    let list = if cfg.lists {
-        match ensure_list(app, st, &gm.http, &cfg.provider, false).await {
-            Ok(l) => Some(l),
-            Err(e) => {
-                out.notes.push(format!("Listy domen: {e}"));
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let mut detail_budget = if only_unread { DETAIL_BUDGET_AUTO } else { DETAIL_BUDGET_MANUAL };
-
-    let mut token: Option<String> = None;
-    'pages: for _ in 0..pages.max(1) {
-        let page = gmail::list_threads(gm, "inbox", token.clone(), email, &filters).await?;
-        for t in &page.threads {
-            if seen_has(app, st, &t.id) {
-                continue;
-            }
-            if only_unread && !t.unread {
-                continue;
-            }
-            if spam::is_protected(t.starred, t.dismissed, &t.participants, &t.labels) {
-                seen_add(app, st, &t.id);
-                continue;
-            }
-            out.checked += 1;
-            let mut votes: Vec<Vote> = Vec::new();
-            if cfg.headers {
-                votes.extend(spam::headers_vote(&t.risk.level, &t.risk.reasons));
-            }
-            if cfg.rules {
-                let text = format!("{} {} {}", t.subject, t.snippet, t.participants);
-                votes.extend(spam::rules_vote(&text, &cfg.custom));
-            }
-            if cfg.bayes {
-                let toks = spam::tokenize(&t.subject, &t.snippet, &t.participants);
-                if let Some(p) = with_model(app, st, |m| m.classify(&toks)) {
-                    votes.extend(spam::bayes_vote(p));
-                }
-            }
-            if let Some(list) = list.as_ref() {
-                if detail_budget == 0 {
-                    continue; // zostanie sprawdzone przy następnym skanowaniu
-                }
-                detail_budget -= 1;
-                if let Ok(d) = gmail::get_thread(gm, &t.id, email, &filters).await {
-                    let mut hosts: Vec<String> = Vec::new();
-                    for m in d.messages.iter().filter(|m| !m.mine) {
-                        for h in spam::extract_hosts(&m.html).into_iter().chain(spam::extract_hosts(&m.body)) {
-                            if !hosts.contains(&h) && hosts.len() < 300 {
-                                hosts.push(h);
-                            }
-                        }
-                    }
-                    let sender = d.messages.iter().rev().find(|m| !m.mine).and_then(|m| spam::domain_of_email(&m.from_email));
-                    votes.extend(spam::lists_vote(list, sender.as_deref(), &hosts));
-                }
-            }
-
-            match spam::decide(mode, &votes) {
-                Decision::Keep => {}
-                Decision::Flag => {
-                    log_add(
-                        app,
-                        LogEntry {
-                            id: t.id.clone(),
-                            ts: now_ms(),
-                            action: "flagged".to_string(),
-                            subject: t.subject.clone(),
-                            sender: t.participants.clone(),
-                            snippet: t.snippet.clone(),
-                            reason: join_reasons(&votes),
-                            open: true,
-                        },
-                    );
-                    out.flagged += 1;
-                }
-                Decision::Move => {
-                    if out.moved >= MAX_MOVES_PER_SCAN {
-                        out.notes.push(format!("Osiągnięto limit {MAX_MOVES_PER_SCAN} przeniesień na jedno skanowanie."));
-                        break 'pages;
-                    }
-                    match gmail::thread_action(gm, &t.id, "spam").await {
-                        Ok(()) => {
-                            log_add(
-                                app,
-                                LogEntry {
-                                    id: t.id.clone(),
-                                    ts: now_ms(),
-                                    action: "moved".to_string(),
-                                    subject: t.subject.clone(),
-                                    sender: t.participants.clone(),
-                            snippet: t.snippet.clone(),
-                                    reason: join_reasons(&votes),
-                                    open: true,
-                                },
-                            );
-                            out.moved += 1;
-                        }
-                        Err(e) => {
-                            out.notes.push(format!("Nie udało się przenieść wiadomości: {e}"));
-                            continue;
-                        }
-                    }
-                }
-            }
-            seen_add(app, st, &t.id);
-        }
-        token = page.next_page_token;
-        if token.is_none() {
-            break;
-        }
-    }
-    seen_save(app, st);
-    Ok(out)
-}
-
-/// Wywoływane przy każdym odpytywaniu poczty: skanuje tylko wtedy, gdy zmieniły się liczniki skrzynki.
-pub async fn auto_scan(app: &AppHandle, st: &SpamState, gm: &AppState, email: &str, key: (u32, u32)) -> ScanOutcome {
-    if Mode::parse(&load_config(app).mode) == Mode::Off {
-        return ScanOutcome::default();
-    }
-    if *lock(&st.last_key) == Some(key) {
-        return ScanOutcome::default();
-    }
-    match scan(app, st, gm, email, 1, true).await {
-        Ok(o) => {
-            *lock(&st.last_key) = Some(key);
-            o
-        }
-        Err(_) => ScanOutcome::default(),
-    }
 }
 
 // ---------- Konta IMAP (np. WP) ----------
@@ -748,6 +541,9 @@ pub struct ImapDetail {
 pub struct ImapCand {
     /// Unikalny klucz, np. „imap:konto:uid”.
     pub key: String,
+    pub account: String,
+    pub folder: String,
+    pub uid: u32,
     pub from: String,
     pub subject: String,
     pub starred: bool,
@@ -769,17 +565,18 @@ pub struct ImapVerdict {
     pub reason: String,
 }
 
-/// Ocenia wiadomości z IMAP tymi samymi silnikami co w Gmailu. Zwraca te, które trzeba przenieść do Spamu;
-/// podejrzane (tryby „oznaczaj” / „pewne”) trafiają tylko do dziennika. Silnik list używa domeny nadawcy
+/// Ocenia wiadomości z IMAP wybranymi silnikami. Zwraca te, które trzeba przenieść do Spamu;
+/// podejrzane (tryby „oznaczaj” / „pewne”) trafiają tylko do dziennika, a ich liczba jest drugim wynikiem. Silnik list używa domeny nadawcy
 /// (linki w treści nie są pobierane z sieci – oceniana jest tylko ich domena).
-pub async fn evaluate_imap(app: &AppHandle, st: &SpamState, http: &reqwest::Client, cands: &[ImapCand]) -> Vec<ImapVerdict> {
+pub async fn evaluate_imap(app: &AppHandle, st: &SpamState, http: &reqwest::Client, cands: &[ImapCand]) -> (Vec<ImapVerdict>, usize) {
     let cfg = load_config(app);
     let mode = Mode::parse(&cfg.mode);
     if mode == Mode::Off || cands.is_empty() {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
+    let mut flagged = 0;
     let _g = st.busy.lock().await;
-    let Ok((_safe, rules)) = filters_data(app) else { return Vec::new() };
+    let Ok((_safe, rules)) = filters_data(app) else { return (Vec::new(), 0) };
     let list = if cfg.lists { ensure_list(app, st, http, &cfg.provider, false).await.ok() } else { None };
     let mut out: Vec<ImapVerdict> = Vec::new();
     for (idx, c) in cands.iter().enumerate() {
@@ -794,8 +591,8 @@ pub async fn evaluate_imap(app: &AppHandle, st: &SpamState, http: &reqwest::Clie
         let d = c.detail.clone().unwrap_or_default();
         let mut votes: Vec<Vote> = Vec::new();
         if cfg.headers {
-            // Te same reguły co w Gmailu (podszywanie się, podobne domeny, adres odpowiedzi, presja czasu,
-            // prośby o hasło, podejrzane linki), bez wyników SPF/DKIM – tych serwer IMAP nie gwarantuje.
+            // Podszywanie się, podobne domeny, adres odpowiedzi, presja czasu,
+            // prośby o hasło i podejrzane linki, bez wyników SPF/DKIM – tych serwer IMAP nie gwarantuje.
             let name = crate::imap_proto::display_name(&c.from);
             let a = crate::phishing::assess(&crate::phishing::Signals {
                 from_name: &name,
@@ -832,19 +629,10 @@ pub async fn evaluate_imap(app: &AppHandle, st: &SpamState, http: &reqwest::Clie
         }
         match spam::decide(mode, &votes) {
             Decision::Keep => {}
-            Decision::Flag => log_add(
-                app,
-                LogEntry {
-                    id: c.key.clone(),
-                    ts: now_ms(),
-                    action: "flagged".to_string(),
-                    subject: c.subject.clone(),
-                    sender: c.from.clone(),
-                    snippet: c.detail.as_ref().map(|d| d.text.chars().take(LOG_SNIPPET_CHARS).collect()).unwrap_or_default(),
-                    reason: join_reasons(&votes),
-                    open: false,
-                },
-            ),
+            Decision::Flag => {
+                flagged += 1;
+                log_add(app, LogEntry::of(c, "flagged", join_reasons(&votes), &c.folder, c.uid));
+            }
             Decision::Move => {
                 if out.len() >= MAX_IMAP_MOVES {
                     continue; // reszta przy następnym sprawdzeniu
@@ -856,42 +644,45 @@ pub async fn evaluate_imap(app: &AppHandle, st: &SpamState, http: &reqwest::Clie
         seen_add(app, st, &c.key);
     }
     seen_save(app, st);
-    out
+    (out, flagged)
 }
 
-/// Zapisuje w dzienniku udane przeniesienie wiadomości z IMAP do Spamu.
-pub fn imap_moved(app: &AppHandle, st: &SpamState, c: &ImapCand, reason: &str) {
-    log_add(
-        app,
-        LogEntry {
-            id: c.key.clone(),
-            ts: now_ms(),
-            action: "moved".to_string(),
-            subject: c.subject.clone(),
-            sender: c.from.clone(),
-            snippet: c.detail.as_ref().map(|d| d.text.chars().take(LOG_SNIPPET_CHARS).collect()).unwrap_or_default(),
-            reason: reason.to_string(),
-            open: false,
-        },
-    );
+/// Zapisuje w dzienniku udane przeniesienie wiadomości do Spamu (`folder` i `uid` – gdzie trafiła).
+pub fn imap_moved(app: &AppHandle, st: &SpamState, c: &ImapCand, reason: &str, folder: &str, uid: u32) {
+    log_add(app, LogEntry::of(c, "moved", reason.to_string(), folder, uid));
     seen_add(app, st, &c.key);
     seen_save(app, st);
 }
 
 // ---------- Decyzje użytkownika ----------
 
-/// Przywraca wiadomość ze Spamu do skrzynki i uczy filtr, że to nie spam.
-pub async fn restore(app: &AppHandle, st: &SpamState, gm: &AppState, item: &TrainItem) -> Result<(), String> {
-    gmail::thread_action(gm, &item.id, "notspam").await?;
-    log_close(app, &item.id, "restored");
-    train_items(app, st, std::slice::from_ref(item), false);
-    Ok(())
+/// Wpis dziennika, na który użytkownik może jeszcze zareagować.
+pub fn open_entry(app: &AppHandle, id: &str) -> Result<LogEntry, String> {
+    read_log(app).into_iter().find(|e| e.id == id && e.open).ok_or_else(|| "Tej decyzji nie można już zmienić.".to_string())
 }
 
-/// Przenosi oznaczoną wiadomość do Spamu i uczy filtr, że to spam.
-pub async fn move_to_spam(app: &AppHandle, st: &SpamState, gm: &AppState, item: &TrainItem) -> Result<(), String> {
-    gmail::thread_action(gm, &item.id, "spam").await?;
-    log_close(app, &item.id, "spammed");
-    train_items(app, st, std::slice::from_ref(item), true);
-    Ok(())
+/// Zamyka wpis dziennika i uczy filtr decyzją użytkownika.
+pub fn decided(app: &AppHandle, st: &SpamState, e: &LogEntry, is_spam: bool) {
+    let action = match (is_spam, e.action.as_str()) {
+        (true, _) => "spammed",
+        (false, "moved") => "restored",
+        _ => "dismissed",
+    };
+    log_close(app, &e.id, action);
+    let id: String = format!("i{}{}{}", e.uid, e.account, e.folder).chars().filter(|c| c.is_ascii_alphanumeric()).take(64).collect();
+    let item = TrainItem { id, subject: e.subject.clone(), snippet: e.snippet.clone(), participants: e.sender.clone() };
+    train_items(app, st, &[item], is_spam);
+}
+
+/// Uczy model na podanych przykładach (temat, początek treści, nadawca); identyfikatory chronią przed podwójnym liczeniem.
+pub async fn learn(app: &AppHandle, st: &SpamState, spam_items: &[TrainItem], ham_items: &[TrainItem]) {
+    let _g = st.busy.lock().await;
+    with_model(app, st, |m| {
+        for (items, is_spam) in [(spam_items, true), (ham_items, false)] {
+            for it in items.iter().filter(|i| valid_id(&i.id)) {
+                m.train(&it.id, &spam::tokenize(&it.subject, &it.snippet, &it.participants), is_spam);
+            }
+        }
+    });
+    save_model(app, st);
 }

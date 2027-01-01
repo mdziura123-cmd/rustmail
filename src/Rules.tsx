@@ -66,7 +66,7 @@ export function Rules() {
       {rules.length > 0 && (
         <div className="rule-box">
           <p className="hint">
-            Zastosuj reguły do wiadomości, które już są w skrzynce odbiorczej (Gmail: ok. 200 najnowszych wątków, IMAP: 25 najnowszych wiadomości na konto).
+            Zastosuj reguły do wiadomości, które już są w skrzynce odbiorczej (do 100 najnowszych wiadomości na każdym koncie).
             Najpierw zobaczysz, ile wiadomości zostanie zmienionych.
           </p>
           <div className="modal-actions wrap">
@@ -79,7 +79,7 @@ export function Rules() {
             <p className="note">Sprawdzono {apply.checked} wiadomości, reguły dotyczą {apply.affected}.</p>
           )}
           {apply && apply.done !== undefined && (
-            <p className="ok-line">Gotowe: zmieniono {apply.done} z {apply.affected} wiadomości{apply.failed ? `, nie udało się: ${apply.failed}` : ""}. Archiwizacji w Gmailu można cofnąć, przenosząc wątek z „Wszystkie” z powrotem do odebranych.</p>
+            <p className="ok-line">Gotowe: zmieniono {apply.done} z {apply.affected} wiadomości{apply.failed ? `, nie udało się: ${apply.failed}` : ""}. Zarchiwizowane wiadomości znajdziesz w Archiwum.</p>
           )}
         </div>
       )}

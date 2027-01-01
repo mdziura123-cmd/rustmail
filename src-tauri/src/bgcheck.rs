@@ -15,7 +15,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::{auth, blocklist, commands, dismissed, gmail, imap_io, notify, rules, secrets, store::Store};
+use crate::{blocklist, commands, imap_io, mailtext, notify, rules, secrets, store::Store};
 
 /// Starszych nieprzeczytanych nie ogłaszamy (np. gdy po usunięciu nowszych wejdą na pierwszą stronę listy).
 const MAX_AGE_MS: i64 = 3 * 86_400_000;
@@ -28,9 +28,6 @@ pub struct Cfg {
     pub config_dir: String,
     pub notify: bool,
     pub content: bool,
-    /// Co sprawdzić: `i` = konta IMAP, `g` = Gmail, puste = wszystko.
-    #[serde(default)]
-    pub scope: String,
 }
 
 #[derive(Serialize, Debug, PartialEq)]
@@ -65,13 +62,6 @@ fn shared_new(dir: &Path, key: &str, ids: &[String]) -> std::io::Result<Option<V
     all.insert(key.to_string(), seen.unwrap_or_default());
     crate::privfs::write_private(&path, &serde_json::to_vec(&all)?).map_err(std::io::Error::other)?;
     Ok(if first { None } else { Some(new) })
-}
-
-/// Czy wszystkie `ids` były już widziane przy poprzednim sprawdzeniu.
-fn nothing_new(dir: &Path, key: &str, ids: &[String]) -> bool {
-    let all: BTreeMap<String, HashSet<String>> =
-        std::fs::read(dir.join("seen.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    all.get(key).is_some_and(|seen| ids.iter().all(|i| seen.contains(i)))
 }
 
 fn app_dir() -> &'static Mutex<Option<(PathBuf, bool)>> {
@@ -142,40 +132,16 @@ async fn imap_mails(account: &str) -> Result<Vec<Mail>, String> {
         .await?
         .into_iter()
         .map(|r| {
-            let (_, addr) = gmail::split_address(&r.from);
+            let (_, addr) = mailtext::split_address(&r.from);
             Mail {
                 id: r.uid.to_string(),
                 from: notify::sender_name(&r.from),
                 addrs: vec![addr.to_ascii_lowercase()],
-                mute: commands::mute_key("i", account, &r.subject),
+                mute: commands::mute_key(account, &r.subject),
                 subject: r.subject,
                 date_ms: r.date_ms,
                 risky: false,
             }
-        })
-        .collect())
-}
-
-fn gmail_state() -> &'static auth::AppState {
-    static STATE: OnceLock<auth::AppState> = OnceLock::new();
-    STATE.get_or_init(auth::AppState::new)
-}
-
-async fn gmail_mails(email: &str, cfg: &Cfg, blocked: &blocklist::Rules) -> Result<Vec<Mail>, String> {
-    let state = gmail_state();
-    let safe = dismissed::load(&Path::new(&cfg.config_dir).join("dismissed.txt"));
-    let page = gmail::list_threads(state, "unread", None, email, &gmail::Filters { dismissed: &safe, rules: blocked }).await?;
-    Ok(page
-        .threads
-        .into_iter()
-        .map(|t| Mail {
-            mute: commands::mute_key("g", email, &t.id),
-            addrs: t.senders.split_whitespace().map(|s| s.to_ascii_lowercase()).collect(),
-            risky: t.risk.level != "none" && !t.dismissed,
-            date_ms: t.last_date_ms,
-            id: t.id,
-            from: t.participants,
-            subject: t.subject,
         })
         .collect())
 }
@@ -206,22 +172,9 @@ pub async fn check(cfg: &Cfg) -> Report {
         store,
     };
     let mut found: Vec<(String, String, Result<Vec<Mail>, String>)> = Vec::new();
-    let imap = if cfg.scope == "g" { Vec::new() } else { imap_io::imap_accounts().unwrap_or_default() };
-    for a in imap {
+    for a in imap_io::imap_accounts().unwrap_or_default() {
         let r = imap_mails(&a.email).await;
         found.push((format!("i:{}", a.email), a.email, r));
-    }
-    if let (true, Ok(Some(email))) = (cfg.scope != "i", secrets::get(auth::KEY_EMAIL)) {
-        let key = format!("g:{email}");
-        // Najpierw jedno małe zapytanie o same identyfikatory; szczegóły tylko, gdy jest coś nowego.
-        match gmail::unread_ids(gmail_state()).await {
-            Ok(ids) if nothing_new(Path::new(&cfg.dir), &key, &ids) => {}
-            Ok(_) => {
-                let r = gmail_mails(&email, cfg, &f.blocked).await;
-                found.push((key, email, r));
-            }
-            Err(e) => found.push((key, email, Err(e))),
-        }
     }
     for (key, account, res) in found {
         match res {
@@ -242,7 +195,6 @@ pub async fn check(cfg: &Cfg) -> Report {
 /// Po co obudziło się oczekiwanie (wartości zna też `Background.kt`).
 pub const WOKE_NOTHING: i32 = 0;
 pub const WOKE_IMAP: i32 = 1;
-pub const WOKE_GMAIL: i32 = 2;
 /// Brak połączenia z żadnym kontem – sprawdzić wszystko, żeby pokazać błąd.
 pub const WOKE_RETRY: i32 = 3;
 
@@ -266,13 +218,11 @@ fn backoff(fails: u32) -> Duration {
 }
 
 /// Czeka na zgłoszenie nowej poczty. Między zgłoszeniami nic nie jest sprawdzane: jedno otwarte połączenie na konto,
-/// odnawiane co ok. 24 minuty (serwery zamykają bezczynne po 30). Gmail nie zgłasza poczty sam, więc co 10 minut.
+/// odnawiane co ok. 24 minuty (serwery zamykają bezczynne po 30).
 pub async fn wait(cfg: &Cfg) -> i32 {
     prepare_secrets(cfg);
     let accounts = imap_io::imap_accounts().unwrap_or_default();
-    let has_gmail = matches!(secrets::get(auth::KEY_EMAIL), Ok(Some(_)));
-    let max = Duration::from_secs(if has_gmail { 10 * 60 } else { 24 * 60 });
-    let timeout_code = if has_gmail { WOKE_GMAIL } else { WOKE_NOTHING };
+    let max = Duration::from_secs(24 * 60);
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let mut set = tokio::task::JoinSet::new();
     let count = accounts.len();
@@ -285,14 +235,14 @@ pub async fn wait(cfg: &Cfg) -> i32 {
     let mut failed = 0;
     let mut code = loop {
         tokio::select! {
-            _ = &mut deadline => break timeout_code,
+            _ = &mut deadline => break WOKE_NOTHING,
             _ = WAKE.notified() => break WOKE_NOTHING,
             r = set.join_next(), if !set.is_empty() => match r {
                 Some(Ok(Ok(true))) => break WOKE_IMAP,
                 Some(Ok(Ok(false))) => {}
                 _ => {
                     failed += 1;
-                    if failed == count && !has_gmail {
+                    if failed == count {
                         let pause = backoff(FAILS.fetch_add(1, Ordering::SeqCst));
                         tokio::select! {
                             _ = tokio::time::sleep(pause) => {}
@@ -455,16 +405,6 @@ mod tests {
         assert!(build(&m, &v(&["2", "3"]), &f, true, now).is_none());
         f.rules = vec![rules::Rule { id: 1, field: "from".into(), needle: "ala@x.pl".into(), action: "archive".into() }];
         assert!(build(&m, &v(&["1"]), &f, true, now).is_none());
-    }
-
-    #[test]
-    fn gmail_details_only_when_something_is_new() {
-        let d = tmp("ids");
-        assert!(!nothing_new(&d, "g:a", &v(&["1"])));
-        shared_new(&d, "g:a", &v(&["1", "2"])).unwrap();
-        assert!(nothing_new(&d, "g:a", &v(&["2"])));
-        assert!(!nothing_new(&d, "g:a", &v(&["2", "3"])));
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

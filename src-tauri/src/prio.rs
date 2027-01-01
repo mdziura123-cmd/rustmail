@@ -1,6 +1,6 @@
 //! Flagi ważności wiadomości (kolorowe: bardzo ważne, ważne, mniej ważne). Zapisywane lokalnie
 //! w zaszyfrowanej bazie; serwer poczty ich nie widzi. Klucz identyfikuje wiadomość i konto, np.
-//! `g:konto@gmail.com:18c3f…` (wątek Gmaila) albo `i:konto@wp.pl:INBOX:1234` (wiadomość IMAP).
+//! `i:konto@wp.pl:INBOX:1234`.
 
 pub const MAX_KEYS: usize = 300;
 

@@ -50,7 +50,7 @@ object Bg {
 
     @JvmStatic external fun check(config: String): String
 
-    /** Zwraca powód obudzenia: 0 nic, 1 poczta IMAP, 2 pora na Gmaila, 3 brak połączenia. */
+    /** Zwraca powód obudzenia: 0 nic, 1 nowa poczta, 3 brak połączenia. */
     @JvmStatic external fun waitMail(config: String): Int
 
     /** Przerywa czekanie; `network` = sieć się zmieniła, stare połączenia są martwe. */
@@ -152,15 +152,15 @@ object Notices {
 /** Jedno sprawdzenie poczty z powiadomieniami. */
 object MailCheck {
     @Synchronized
-    fun run(ctx: Context, scope: String = "") {
+    fun run(ctx: Context, news: Boolean = false) {
         val files = BgFiles(ctx)
         if (files.mode() == "off" || files.visible()) return
         val wake = ctx.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "rustmail:check")
         wake.acquire(120_000)
         try {
             // Seria wiadomości ma dać jedno powiadomienie (telefon nie zaśnie, bo trzyma go blokada wyżej).
-            if (scope == "i") Thread.sleep(1500)
-            val out = JSONObject(Bg.check(files.config().put("scope", scope).toString()))
+            if (news) Thread.sleep(1500)
+            val out = JSONObject(Bg.check(files.config().toString()))
             val notes = out.optJSONArray("notes") ?: JSONArray()
             for (i in 0 until notes.length()) {
                 val n = notes.getJSONObject(i)
@@ -353,7 +353,7 @@ class MailService : Service() {
         val ctx = applicationContext
         val files = BgFiles(ctx)
         var check = true
-        var scope = ""
+        var news = false
         while (generation.get() == gen) {
             if (files.mode() != "instant") {
                 stopSelf()
@@ -363,7 +363,7 @@ class MailService : Service() {
                 // Poczty pilnuje aplikacja; schowanie jej budzi tę pętlę (Bgs.startService).
                 park(5 * 60_000L)
                 check = true
-                scope = ""
+                news = false
                 continue
             }
             if (Bgs.saving(ctx)) {
@@ -371,14 +371,14 @@ class MailService : Service() {
                 closeQuietly()
                 park(6 * 60 * 60_000L)
                 check = true
-                scope = ""
+                news = false
                 continue
             }
             if (network == null) {
                 park(30 * 60_000L)
                 continue
             }
-            if (check) MailCheck.run(ctx, scope)
+            if (check) MailCheck.run(ctx, news)
             val why = try {
                 Bg.waitMail(files.config().toString())
             } catch (e: Throwable) {
@@ -386,11 +386,7 @@ class MailService : Service() {
                 3
             }
             check = why != 0
-            scope = when (why) {
-                1 -> "i"
-                2 -> "g"
-                else -> ""
-            }
+            news = why == 1
             // Spokojne odnowienie połączenia też znaczy, że poczta jest sprawdzona.
             if (why == 0 && signal.availablePermits() == 0) files.mark("")
             signal.drainPermits()

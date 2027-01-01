@@ -1,4 +1,4 @@
-//! Autoodpowiedź („jestem na urlopie”) dla Gmaila i kont IMAP.
+//! Autoodpowiedź („jestem na urlopie”).
 //!
 //! Działa lokalnie, gdy RustMail jest uruchomiony (także w tle w zasobniku): przy sprawdzaniu poczty każda nowa
 //! wiadomość w Odebranych może dostać jedną automatyczną odpowiedź. Zasady (jak w serwerowych autoodpowiedziach):
@@ -6,7 +6,6 @@
 //! - nigdy na listy mailingowe, newslettery, inne autoodpowiedzi, adresy „no-reply” i komunikaty serwera,
 //! - nigdy na wiadomości z ostrzeżeniem ani przeniesione przez filtr spamu (odpowiedź potwierdzałaby adres),
 //! - tylko w ustawionym okresie i tylko na wybranych kontach.
-//! Gmail mógłby robić to na serwerze, ale wymagałoby to dodatkowego uprawnienia Google i ponownego logowania.
 
 use std::collections::HashMap;
 
@@ -162,7 +161,6 @@ fn esc(s: &str) -> String {
 pub fn build(
     cfg: &Config,
     headers: &[(String, String)],
-    thread_id: Option<String>,
 ) -> Option<OutgoingDto> {
     let get = |n: &str| {
         headers
@@ -214,7 +212,6 @@ pub fn build(
         html,
         in_reply_to: (!msg_id.is_empty()).then_some(msg_id),
         references,
-        thread_id,
         draft_id: None,
         attachments: Vec::new(),
         pgp_sign: false,
@@ -225,20 +222,19 @@ pub fn build(
     })
 }
 
-/// Wspólna część dla Gmaila i IMAP: decyzja i rezerwacja nadawcy. Zwraca gotową wiadomość albo nic.
+/// Decyzja i rezerwacja nadawcy. Zwraca gotową wiadomość albo nic.
 pub fn plan(
     store: &crate::store::Store,
     account: &str,
     me: &str,
     headers: &[(String, String)],
-    thread_id: Option<String>,
 ) -> Option<OutgoingDto> {
     let now = chrono_now_ms();
     let cfg = load(store);
     if !cfg.active(account, now) || !should_reply(headers, me) {
         return None;
     }
-    let dto = build(&cfg, headers, thread_id)?;
+    let dto = build(&cfg, headers)?;
     let mut seen = load_seen(store, now);
     if !take_slot(&mut seen, account, &dto.to, now) {
         return None;
@@ -391,7 +387,6 @@ mod tests {
                 ("message-id", "<m1@x>"),
                 ("references", "<m0@x>"),
             ]),
-            Some("t1".into()),
         )
         .unwrap();
         assert_eq!(d.to, "anna@firma.pl");
@@ -407,7 +402,6 @@ mod tests {
                 ("reply-to", "biuro@b.pl"),
                 ("subject", "RE: Plan"),
             ]),
-            None,
         )
         .unwrap();
         assert_eq!(

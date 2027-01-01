@@ -13,9 +13,9 @@ pub fn normalize(text: &str) -> String {
 
 pub const MAX_ACCOUNTS: usize = 30;
 
-/// Klucz konta: „gmail” albo „imap:adres”.
+/// Klucz konta: „imap:adres”.
 pub fn valid_account(k: &str) -> bool {
-    (k == "gmail" || k.starts_with("imap:")) && k.len() <= 200 && !k.chars().any(|c| c.is_control())
+    k.starts_with("imap:") && k.len() <= 200 && !k.chars().any(|c| c.is_control())
 }
 
 /// Podpisy poszczególnych kont (plik JSON); uszkodzony lub brakujący plik to brak podpisów własnych.
@@ -52,6 +52,18 @@ pub fn write_entry(path: &Path, account: &str, text: Option<&str>) -> Result<(),
     crate::privfs::write_private(path, json.as_bytes()).map_err(|e| format!("Nie można zapisać podpisu: {e}"))
 }
 
+/// Podpis dawnego konta Gmail przechodzi na klucz `new` (usunięta obsługa Google).
+pub fn rename_gmail(path: &Path, new: &str) -> Result<(), String> {
+    let old = fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<std::collections::BTreeMap<String, String>>(&s).ok())
+        .and_then(|m| m.get("gmail").cloned());
+    match old {
+        Some(t) => write_entry(path, new, Some(&t)),
+        None => Ok(()),
+    }
+}
+
 pub fn read_from(path: &Path) -> String {
     fs::read_to_string(path).map(|s| normalize(&s)).unwrap_or_default()
 }
@@ -84,15 +96,15 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rustmail-sigmap-test-{}", std::process::id()));
         let file = dir.join("signatures.json");
         assert!(read_map(&file).is_empty());
-        write_entry(&file, "gmail", Some("Jan\r\nGmail")).unwrap();
+        write_entry(&file, "imap:b@b.pl", Some("Jan\r\nB")).unwrap();
         write_entry(&file, "imap:a@wp.pl", Some("")).unwrap();
         let m = read_map(&file);
-        assert_eq!(m.get("gmail").map(String::as_str), Some("Jan\nGmail"));
+        assert_eq!(m.get("imap:b@b.pl").map(String::as_str), Some("Jan\nB"));
         assert_eq!(m.get("imap:a@wp.pl").map(String::as_str), Some(""));
-        write_entry(&file, "gmail", None).unwrap();
-        assert!(!read_map(&file).contains_key("gmail"));
+        write_entry(&file, "imap:b@b.pl", None).unwrap();
+        assert!(!read_map(&file).contains_key("imap:b@b.pl"));
         assert!(write_entry(&file, "ktoś", Some("x")).is_err());
-        assert!(write_entry(&file, "gmail", Some(&"x".repeat(MAX_CHARS + 1))).is_err());
+        assert!(write_entry(&file, "imap:b@b.pl", Some(&"x".repeat(MAX_CHARS + 1))).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -55,7 +55,7 @@ cat > "$APPS_DIR/rustmail-sandbox.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=RustMail (izolowany)
-Comment=Klient Gmail w piaskownicy
+Comment=Klient poczty w piaskownicy
 Exec=$BIN_DIR/rustmail-sandbox
 Icon=mail-message
 Categories=Network;Email;

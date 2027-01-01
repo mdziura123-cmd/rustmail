@@ -3,8 +3,6 @@ import { api, errText } from "./api";
 import { ActIcon } from "./ActIcon";
 
 interface Props {
-  /** gmail = aktywne konto Gmail; imap = konto IMAP z `account`. */
-  kind: "gmail" | "imap";
   account: string;
   /** Adres nadawcy (bez nazwy). */
   email: string;
@@ -14,7 +12,7 @@ interface Props {
 }
 
 /** „Spam i zablokuj nadawcę”: najpierw liczy wiadomości, pokazuje potwierdzenie, dopiero potem przenosi. */
-export function SenderSpamButton({ kind, account, email, onDone, onError }: Props) {
+export function SenderSpamButton({ account, email, onDone, onError }: Props) {
   const [ask, setAsk] = useState<{ count: number; more: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   if (!email || !email.includes("@")) return null;
@@ -22,14 +20,14 @@ export function SenderSpamButton({ kind, account, email, onDone, onError }: Prop
   const start = async () => {
     setBusy(true);
     try {
-      if (kind === "gmail") setAsk({ count: await api.senderSpamCount(email), more: false });
-      else { const r = await api.imapSenderSpam(account, email, false); setAsk({ count: r.found, more: r.more }); }
+      const r = await api.imapSenderSpam(account, email, false);
+      setAsk({ count: r.found, more: r.more });
     } catch (e) { onError(errText(e)); } finally { setBusy(false); }
   };
   const apply = async () => {
     setBusy(true);
     try {
-      const moved = kind === "gmail" ? await api.senderSpamApply(email) : (await api.imapSenderSpam(account, email, true)).moved;
+      const { moved } = await api.imapSenderSpam(account, email, true);
       setAsk(null);
       onDone(moved);
     } catch (e) { onError(errText(e)); } finally { setBusy(false); }
@@ -46,7 +44,7 @@ export function SenderSpamButton({ kind, account, email, onDone, onError }: Prop
             <p>
               {ask.count === 0
                 ? "Poza Spamem i Koszem nie ma innych wiadomości od tego nadawcy."
-                : `Do Spamu trafi ${ask.count} ${ask.count === 1 ? "wiadomość" : "wiadomości"} od tego nadawcy${kind === "imap" ? " ze wszystkich folderów (oprócz Wysłanych i Roboczych)" : ""}.`}
+                : `Do Spamu trafi ${ask.count} ${ask.count === 1 ? "wiadomość" : "wiadomości"} od tego nadawcy ze wszystkich folderów (oprócz Wysłanych i Roboczych).`}
               {ask.more && " To więcej niż 500 – za jednym razem przeniesie się pierwsze 500, resztę przeniesiesz, powtarzając akcję."}
             </p>
             <p className="hint">

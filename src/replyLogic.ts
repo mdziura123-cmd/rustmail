@@ -10,7 +10,6 @@ export interface ComposeInit {
   bcc: string;
   subject: string;
   html: string;
-  threadId: string | null;
   inReplyTo: string | null;
   references: string | null;
   draftId: string | null;
@@ -101,7 +100,7 @@ function bodyHtml(text: string): string {
 
 /** Odpowiedź bez cytowania: poprzednie wiadomości są widoczne w konwersacji tuż nad edytorem. */
 export function buildReply(
-  messages: MessageView[], subject: string, me: string, all: boolean, signature: string, threadId: string,
+  messages: MessageView[], subject: string, me: string, all: boolean, signature: string,
 ): ComposeInit | null {
   const m = replyTarget(messages);
   if (!m) return null;
@@ -113,7 +112,6 @@ export function buildReply(
     bcc: "",
     subject: subjectWith("Re", subject),
     html: `<div><br></div>${signatureHtml(signature)}`,
-    threadId,
     inReplyTo: m.messageId || null,
     references: [m.references, m.messageId].filter((x) => x.trim()).join(" ") || null,
     draftId: null,
@@ -139,7 +137,6 @@ export function buildForward(
     bcc: "",
     subject: subjectWith("Fwd", subject),
     html: `<div><br></div>${signatureHtml(signature)}<div><br></div>${head}<blockquote>${bodyHtml(m.body)}</blockquote>`,
-    threadId: null,
     inReplyTo: null,
     references: null,
     draftId: null,
@@ -153,6 +150,6 @@ export function buildNew(signature: string): ComposeInit {
   return {
     mode: "new", to: "", cc: "", bcc: "", subject: "",
     html: `<div><br></div>${signatureHtml(signature)}`,
-    threadId: null, inReplyTo: null, references: null, draftId: null,
+    inReplyTo: null, references: null, draftId: null,
   };
 }

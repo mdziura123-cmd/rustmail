@@ -1,4 +1,4 @@
-/** Opcje wyszukiwania (nadawca, temat, daty, flaga) zamieniane na zapytanie dla Gmaila albo IMAP. Czysta logika. */
+/** Opcje wyszukiwania (nadawca, temat, daty, flaga) zamieniane na zapytanie do serwera IMAP. Czysta logika. */
 export type FlagFilter = "any" | "flagged" | "1" | "2" | "3" | "none";
 export interface Filters { from: string; subject: string; dateFrom: string; dateTo: string; flag: FlagFilter }
 export const EMPTY_FILTERS: Filters = { from: "", subject: "", dateFrom: "", dateTo: "", flag: "any" };
@@ -33,15 +33,14 @@ export function filtersError(f: Filters): string | null {
 }
 
 /** Składa zapytanie: wpisany tekst + warunki z opcji. Data „do” obejmuje cały wskazany dzień. */
-export function buildQuery(text: string, f: Filters, dialect: "gmail" | "imap"): string {
+export function buildQuery(text: string, f: Filters): string {
   const parts: string[] = [];
   if (text.trim()) parts.push(text.trim());
   const from = clean(f.from), subject = clean(f.subject);
-  const gm = dialect === "gmail";
-  if (from) parts.push(`${gm ? "from" : "od"}:"${from}"`);
-  if (subject) parts.push(`${gm ? "subject" : "temat"}:"${subject}"`);
-  if (f.dateFrom && validDate(f.dateFrom)) parts.push(gm ? `after:${f.dateFrom.replace(/-/g, "/")}` : `po:${f.dateFrom}`);
-  if (f.dateTo && validDate(f.dateTo)) parts.push(gm ? `before:${nextDay(f.dateTo).replace(/-/g, "/")}` : `przed:${nextDay(f.dateTo)}`);
+  if (from) parts.push(`od:"${from}"`);
+  if (subject) parts.push(`temat:"${subject}"`);
+  if (f.dateFrom && validDate(f.dateFrom)) parts.push(`po:${f.dateFrom}`);
+  if (f.dateTo && validDate(f.dateTo)) parts.push(`przed:${nextDay(f.dateTo)}`);
   return parts.join(" ");
 }
 
