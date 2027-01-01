@@ -8,7 +8,7 @@ import { TitleSearch } from "./TitleSearch";
 import { useContextMenu, type MenuEntry } from "./ContextMenu";
 import { textMenuFor } from "./textMenu";
 import { buildQuery, EMPTY_FILTERS, filtersError, flagMatches, type FlagFilter, type Filters } from "./searchQuery";
-import { FlagsFirstToggle, PrioFlag, PrioMenu } from "./PrioUi";
+import { PrioFlag, PrioMenu } from "./PrioUi";
 import { api, errText } from "./api";
 import { Attachments } from "./Attachments";
 import { AuthPanel } from "./AuthPanel";
@@ -1773,12 +1773,6 @@ export default function App() {
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
     </button>
   ) : null;
-  const backBtn = (onBack: () => void) => layout === "narrow" ? (
-    <button className="back-btn" onClick={onBack}>
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>
-      <span>Wróć do listy</span>
-    </button>
-  ) : null;
 
   const rail = (
     <nav className="rail" aria-label="Moduły">
@@ -1898,10 +1892,10 @@ export default function App() {
           <>
             <ImapListPane imap={imap} role={imapRole} openUid={imapUid} selected={imapSel} onRowClick={imapRowClick}
               onSelectAll={() => setImapSel(new Set(imap.rows.map((r) => r.uid)))} onClear={() => setImapSel(new Set())}
-              onBulk={(a) => void imapBulk(a)} rowMenu={imapRowMenu} menuButton={phone ? null : menuBtn} phone={phone}
+              onBulk={(a) => void imapBulk(a)} rowMenu={imapRowMenu} menuButton={phone ? null : menuBtn}
               rowActs={imapActs} rowSwipe={imapSwipe} rowDrag={imapDrag} onPullRefresh={() => void imap.refresh()} saveSearch={saveSearchBtn} />
             <div className="handle" onPointerDown={mid.onPointerDown} role="separator" aria-orientation="vertical" />
-            {compose ? <main className="reader" aria-label="Nowa wiadomość">{composeNode}</main> : <ImapReader backButton={backBtn(() => setImapUid(null))} onBack={phone ? () => setImapUid(null) : undefined} thread={getThreadView() ? threadOf(imap.rows, imapUid) : undefined}
+            {compose ? <main className="reader" aria-label="Nowa wiadomość">{composeNode}</main> : <ImapReader onBack={layout === "narrow" ? () => setImapUid(null) : undefined} thread={getThreadView() ? threadOf(imap.rows, imapUid) : undefined}
               onOpenUid={(u) => { setImapSel(new Set()); setImapUid(u); }} account={imapAccount} folder={imap.folder} role={imapRole} uid={imapUid} keys={imapSel.size === 0} pending={imapPending} onPendingDone={() => setImapPending(null)}
               onCompose={(k, m) => composeFromImap(imapAccount, k, m)}
               onSearchFrom={(a) => searchFor(`od:"${a}"`)}
@@ -1921,12 +1915,11 @@ export default function App() {
             {!phone && menuBtn}
             <h2>{searchTerm ? `Wyniki: „${searchTerm}”` : folderLabel}</h2>
             {saveSearchBtn}
-            {email && !phone && <FlagsFirstToggle />}
             {email && (
               <ReceiveButton busy={loadingList} onClick={() => void loadList(folder, null, false)} />
             )}
-            {email && phone && (
-              <button className="icon-btn" aria-label="Opcje listy" aria-haspopup="menu" onClick={(e) => {
+            {email && (
+              <button className="icon-btn" title="Opcje listy" aria-label="Opcje listy" aria-haspopup="menu" onClick={(e) => {
                 const r = clientRect(e.currentTarget);
                 gm.show(r.right - 260, r.bottom + 4, [
                   { label: "Flagi na górze listy", icon: "flag", checked: flagsFirst(), onClick: () => setFlagsFirst(!flagsFirst()) },
@@ -1961,7 +1954,7 @@ export default function App() {
                   ? <EmptyState icon="spam" title="Brak podejrzanych wiadomości" text="Wśród ostatnich 100 wątków skrzynki odbiorczej nie znaleziono wiadomości z ostrzeżeniem." />
                   : <EmptyState {...emptyFor(folder, searchTerm !== null)} />
               )}
-              {selected.size > 0 && phone && (
+              {selected.size > 0 && (
                 <PickBar count={selected.size} onClear={() => setSelected(new Set())} onMore={(e) => {
                   const r = clientRect(e.currentTarget);
                   gm.show(r.right - 260, r.bottom + 4, [
@@ -1970,28 +1963,10 @@ export default function App() {
                     { label: "Zaznacz wszystkie", icon: "selectAll", onClick: () => setSelected(new Set(threads.map((t) => t.id))) },
                   ]);
                 }}>
-                  {folder !== "archive" && folder !== "trash" && folder !== "spam" && <button aria-label="Archiwizuj zaznaczone" disabled={needsReauth} onClick={() => void bulkRun("archive")}><ActIcon n="archive" /></button>}
+                  {folder !== "archive" && folder !== "trash" && folder !== "spam" && <button title="Archiwizuj zaznaczone (e)" aria-label="Archiwizuj zaznaczone" disabled={needsReauth} onClick={() => void bulkRun("archive")}><ActIcon n="archive" /></button>}
                   <button aria-label={folder === "trash" ? "Przywróć zaznaczone z kosza" : "Usuń zaznaczone"} disabled={needsReauth} onClick={() => void bulkRun(folder === "trash" ? "untrash" : "trash")}><ActIcon n={folder === "trash" ? "restore" : "trash"} /></button>
-                  <button aria-label="Oznacz zaznaczone jako przeczytane" disabled={needsReauth} onClick={() => void bulkRun("read")}><ActIcon n="read" /></button>
+                  <button title="Oznacz zaznaczone jako przeczytane (Shift+I)" aria-label="Oznacz zaznaczone jako przeczytane" disabled={needsReauth} onClick={() => void bulkRun("read")}><ActIcon n="read" /></button>
                 </PickBar>
-              )}
-              {selected.size > 0 && !phone && (
-                <div className="bulkbar" role="toolbar" aria-label="Akcje na zaznaczonych">
-                  <strong>Zaznaczono: {selected.size}</strong>
-                  <button className="small" title="Zaznacz wszystkie na liście (Ctrl+A)" aria-label="Zaznacz wszystkie na liście (Ctrl+A)" onClick={() => setSelected(new Set(threads.map((t) => t.id)))}><ActIcon n="selectAll"/></button>
-                  {folder !== "archive" && folder !== "trash" && folder !== "spam" && (
-                    <button className="small" title="Archiwizuj zaznaczone (e)" aria-label="Archiwizuj zaznaczone (e)" disabled={needsReauth} onClick={() => void bulkRun("archive")}><ActIcon n="archive"/></button>
-                  )}
-                  {folder === "trash"
-                    ? <button className="small" title="Przywróć zaznaczone z kosza" aria-label="Przywróć zaznaczone z kosza" disabled={needsReauth} onClick={() => void bulkRun("untrash")}><ActIcon n="restore"/></button>
-                    : <button className="small" title="Usuń zaznaczone – przenieś do kosza (Delete)" aria-label="Usuń zaznaczone – przenieś do kosza (Delete)" disabled={needsReauth} onClick={() => void bulkRun("trash")}><ActIcon n="trash"/></button>}
-                  {folder === "spam"
-                    ? <button className="small" title="To nie spam – przenieś zaznaczone do skrzynki" aria-label="To nie spam – przenieś zaznaczone do skrzynki" disabled={needsReauth} onClick={() => void bulkRun("notspam")}><ActIcon n="notspam"/></button>
-                    : <button className="small" title="Oznacz zaznaczone jako spam (!)" aria-label="Oznacz zaznaczone jako spam (!)" disabled={needsReauth} onClick={() => void bulkRun("spam")}><ActIcon n="spam"/></button>}
-                  <button className="small" title="Oznacz zaznaczone jako przeczytane (Shift+I)" aria-label="Oznacz zaznaczone jako przeczytane (Shift+I)" disabled={needsReauth} onClick={() => void bulkRun("read")}><ActIcon n="read"/></button>
-                  <button className="small" title="Oznacz zaznaczone jako nieprzeczytane (Shift+U)" aria-label="Oznacz zaznaczone jako nieprzeczytane (Shift+U)" disabled={needsReauth} onClick={() => void bulkRun("unread")}><ActIcon n="unread"/></button>
-                  <button className="small" title="Odznacz wszystko (Esc)" aria-label="Odznacz wszystko (Esc)" onClick={() => setSelected(new Set())}><ActIcon n="clear"/></button>
-                </div>
               )}
               <ul>
                 {threads.map((t) => {
@@ -2040,20 +2015,21 @@ export default function App() {
         <div className="handle" onPointerDown={mid.onPointerDown} role="separator" aria-orientation="vertical" />
 
         <main className="reader" aria-label="Konwersacja">
-          {email && !compose && openId && (phone ? (
-            <ReaderBar onBack={() => { setOpenId(null); setDetail(null); }}>
+          {email && !compose && openId && (
+            <ReaderBar onBack={layout === "narrow" ? () => { setOpenId(null); setDetail(null); } : undefined}>
               {detail && (
                 <>
-                  {detail.inInbox && <button aria-label="Archiwizuj" disabled={needsReauth} onClick={() => void runAction("archive")}><ActIcon n="archive" /></button>}
+                  {detail.inInbox && <button title="Archiwizuj (e)" aria-label="Archiwizuj" disabled={needsReauth} onClick={() => void runAction("archive")}><ActIcon n="archive" /></button>}
                   {detail.inTrash
-                    ? <button aria-label="Przywróć z kosza" disabled={needsReauth} onClick={() => void runAction("untrash")}><ActIcon n="restore" /></button>
-                    : <button aria-label="Usuń" disabled={needsReauth} onClick={() => void runAction("trash")}><ActIcon n="trash" /></button>}
-                  <button aria-label={detail.unread ? "Oznacz jako przeczytaną" : "Oznacz jako nieprzeczytaną"} disabled={needsReauth} onClick={() => void runAction(detail.unread ? "read" : "unread")}><ActIcon n={detail.unread ? "read" : "unread"} /></button>
-                  <button aria-label="Więcej akcji" aria-haspopup="dialog" onClick={() => setSheet(true)}><ActIcon n="more" /></button>
+                    ? <button title="Przywróć z kosza" aria-label="Przywróć z kosza" disabled={needsReauth} onClick={() => void runAction("untrash")}><ActIcon n="restore" /></button>
+                    : <button title="Usuń – przenieś do kosza (Delete)" aria-label="Usuń" disabled={needsReauth} onClick={() => void runAction("trash")}><ActIcon n="trash" /></button>}
+                  <button title={detail.unread ? "Oznacz jako przeczytaną (Shift+I)" : "Oznacz jako nieprzeczytaną (Shift+U)"} aria-label={detail.unread ? "Oznacz jako przeczytaną" : "Oznacz jako nieprzeczytaną"} disabled={needsReauth} onClick={() => void runAction(detail.unread ? "read" : "unread")}><ActIcon n={detail.unread ? "read" : "unread"} /></button>
+                  {layout !== "narrow" && <button title={detail.starred ? "Usuń gwiazdkę (s)" : "Dodaj gwiazdkę (s)"} aria-label={detail.starred ? "Usuń gwiazdkę" : "Dodaj gwiazdkę"} disabled={needsReauth} aria-pressed={detail.starred} onClick={() => void runAction(detail.starred ? "unstar" : "star")}><ActIcon n="star" filled={detail.starred} /></button>}
+                  <button className="rd-more" title="Więcej akcji" aria-label="Więcej akcji" aria-haspopup="dialog" onClick={() => setSheet(true)}><ActIcon n="more" /></button>
                 </>
               )}
             </ReaderBar>
-          ) : backBtn(() => { setOpenId(null); setDetail(null); }))}
+          )}
           {email && needsReauth && (
             <div className="banner warn" role="alert">
               <span>Aby wysyłać wiadomości i zarządzać pocztą, zaloguj się ponownie i zaakceptuj dostęp do poczty.</span>
@@ -2092,73 +2068,6 @@ export default function App() {
             <>
               <header className="reader-head with-cmdbar">
                 <h2>{detail.subject}</h2>
-                {!phone && <div className="tools actions cmdbar" role="toolbar" aria-label="Akcje na konwersacji">
-                  <div className="tgroup" role="group" aria-label="Odpowiedź">
-                    <button title="Odpowiedz nadawcy (r)" aria-label="Odpowiedz nadawcy (r)" className="primary" disabled={needsReauth} onClick={() => reply(false)}><ActIcon n="reply"/></button>
-                    <button title="Odpowiedz wszystkim (a)" aria-label="Odpowiedz wszystkim (a)" disabled={needsReauth} onClick={() => reply(true)}><ActIcon n="replyAll"/></button>
-                    <button title="Przekaż dalej (f)" aria-label="Przekaż dalej (f)" disabled={needsReauth} onClick={forward}><ActIcon n="forward"/></button>
-                  </div>
-                  <div className="tgroup" role="group" aria-label="Przenieś">
-                    {detail.inInbox && <button title="Archiwizuj (e)" aria-label="Archiwizuj (e)" disabled={needsReauth} onClick={() => void runAction("archive")}><ActIcon n="archive"/></button>}
-                    {!detail.inInbox && !detail.inTrash && !detail.inSpam && (
-                      <button title="Przenieś do skrzynki odbiorczej" aria-label="Przenieś do skrzynki odbiorczej" disabled={needsReauth} onClick={() => void runAction("unarchive")}><ActIcon n="inbox"/></button>
-                    )}
-                    {detail.inTrash
-                      ? <button title="Przywróć z kosza" aria-label="Przywróć z kosza" disabled={needsReauth} onClick={() => void runAction("untrash")}><ActIcon n="restore"/></button>
-                      : <button title="Usuń – przenieś do kosza (Delete)" aria-label="Usuń – przenieś do kosza (Delete)" disabled={needsReauth} onClick={() => void runAction("trash")}><ActIcon n="trash"/></button>}
-                    {detail.inSpam
-                      ? <button title="To nie jest spam – przenieś do skrzynki" aria-label="To nie jest spam – przenieś do skrzynki" disabled={needsReauth} onClick={() => void runAction("notspam")}><ActIcon n="notspam"/></button>
-                      : <button title="Oznacz jako spam (!)" aria-label="Oznacz jako spam (!)" disabled={needsReauth} onClick={() => void runAction("spam")}><ActIcon n="spam"/></button>}
-                    {(() => {
-                      const t = replyTarget(detail.messages);
-                      return t && !t.mine && email && !needsReauth ? (
-                        <SenderSpamButton kind="gmail" account={email} email={t.fromEmail.toLowerCase()} onError={showToast}
-                          onDone={senderSpamDone} />
-                      ) : null;
-                    })()}
-                  </div>
-                  <div className="tgroup" role="group" aria-label="Oznacz">
-                    <button title={detail.unread ? "Oznacz jako przeczytaną (Shift+I)" : "Oznacz jako nieprzeczytaną (Shift+U)"} aria-label={detail.unread ? "Oznacz jako przeczytaną (Shift+I)" : "Oznacz jako nieprzeczytaną (Shift+U)"} disabled={needsReauth} onClick={() => void runAction(detail.unread ? "read" : "unread")}>
-                      <ActIcon n={detail.unread ? "read" : "unread"} /></button>
-                    <button title={detail.starred ? "Usuń gwiazdkę (s)" : "Dodaj gwiazdkę (s)"} aria-label={detail.starred ? "Usuń gwiazdkę (s)" : "Dodaj gwiazdkę (s)"} disabled={needsReauth} aria-pressed={detail.starred} onClick={() => void runAction(detail.starred ? "unstar" : "star")}>
-                      <ActIcon n="star" filled={detail.starred} /></button>
-                    {email && <PrioMenu itemKey={gmailPrioKey(email, detail.id)} onError={showToast} />}
-                    {stats.labels.length > 0 && (
-                      <details className="label-menu">
-                        <summary title="Etykiety" aria-label="Etykiety"><ActIcon n="label" /></summary>
-                        <div className="label-pop">
-                          {stats.labels.map((l) => (
-                            <label key={l.id} className="check">
-                              <input type="checkbox" disabled={needsReauth || Boolean(detail.offline)}
-                                checked={(detail.labels ?? []).includes(l.id)}
-                                onChange={(e) => void toggleLabel(l.id, e.target.checked)} />
-                              {l.name}
-                            </label>
-                          ))}
-                        </div>
-                      </details>
-                    )}
-                    {detail.inInbox && <button title="Odłóż na później" aria-label="Odłóż na później" disabled={needsReauth}
-                      onClick={(e) => { const r = clientRect(e.currentTarget); gm.show(r.left, r.bottom + 4, snoozePresets().map((sp) => ({ label: "Odłóż: " + sp.label, icon: "clock" as const, onClick: () => void snoozeThreads([detail.id], sp.ms) }))); }}><ActIcon n="clock"/></button>}
-                    {email && <MuteButton kind="g" account={email} item={detail.id} onToast={showToast} />}
-                  </div>
-                  <div className="tgroup" role="group" aria-label="Więcej">
-                    <button title="Więcej: drukuj, kalendarz, nadawca, zwijanie wątku" aria-label="Więcej akcji" aria-haspopup="menu"
-                      onClick={(e) => {
-                        const r = clientRect(e.currentTarget);
-                        const t = replyTarget(detail.messages);
-                        const items: MenuEntry[] = [
-                          ...(IS_ANDROID ? [] : [{ label: "Drukuj lub zapisz jako PDF", icon: "print" as const, onClick: () => void printReader() }]),
-                          { label: "Dodaj do kalendarza", icon: "calendar", onClick: () => calFromMail(detail.subject, dropMarkers(detail.messages[detail.messages.length - 1]?.body ?? "")) },
-                        ];
-                        if (t && !t.mine) items.push({ label: "Opcje nadawcy…", icon: "user", onClick: () => setSenderDlg({ email: t.fromEmail }) });
-                        items.push("sep",
-                          { label: "Rozwiń wszystkie wiadomości", icon: "expand", onClick: () => setCollapsed(new Set()) },
-                          { label: "Zwiń wszystkie wiadomości", icon: "collapse", onClick: () => setCollapsed(new Set(detail.messages.map((m) => m.id))) });
-                        gm.show(Math.max(8, r.right - 240), r.bottom + 4, items);
-                      }}><ActIcon n="more"/></button>
-                  </div>
-                </div>}
               </header>
               <RiskBanner messages={detail.messages} dismissed={detail.dismissed} onSafe={(s) => void setSafe(s)} />
               <div className="thread">
@@ -2200,9 +2109,9 @@ export default function App() {
                   );
                 })()}
               </div>
-              {phone && <ReplyBar disabled={needsReauth} onReply={() => reply(false)} onForward={forward}
-                onAll={detail.messages.some((m) => (m.cc ?? "").trim() !== "" || (m.to ?? "").includes(",")) ? () => reply(true) : undefined} />}
-              {phone && sheet && (() => {
+              <ReplyBar disabled={needsReauth} onReply={() => reply(false)} onForward={forward}
+                onAll={detail.messages.some((m) => (m.cc ?? "").trim() !== "" || (m.to ?? "").includes(",")) ? () => reply(true) : undefined} />
+              {sheet && (() => {
                 const t = replyTarget(detail.messages);
                 return (
                   <Sheet title="Więcej akcji" onClose={() => setSheet(false)}>
@@ -2243,6 +2152,7 @@ export default function App() {
                       {detail.messages.length > 1 && (collapsed.size > 0
                         ? <SheetAct icon="expand" label="Rozwiń wątek" onClick={() => setCollapsed(new Set())} />
                         : <SheetAct icon="collapse" label="Zwiń wątek" onClick={() => setCollapsed(new Set(detail.messages.map((m) => m.id)))} />)}
+                      {!IS_ANDROID && <SheetAct icon="print" label="Drukuj / PDF" onClick={() => void printReader()} />}
                       <SheetAct icon="gear" label="Widok i tekst" onClick={() => toggleViewTools()} />
                     </SheetGroup>
                   </Sheet>
@@ -2321,7 +2231,7 @@ export default function App() {
           onDelete={async (id) => { try { await outboxOps(imapAccount).del(id); } catch (e) { showToast(errText(e)); } await flushQueue(false); }} />
       )}
       {settingsOpen && (
-        <SettingsDialog phone={phone} bgMode={bgMode} onBgMode={(m) => { setBgMode(m); save(LS.bgMode, m); }} version={info?.version} notify={notifyOn} content={notifyContent} background={background} onBackground={(on) => { setBackground(on); save(LS.bg, on ? "1" : "0"); }} gmail={accounts.length ? accounts : email ? [{ email, active: true }] : []} imap={imapAccs} busy={signingIn}
+        <SettingsDialog phone={layout === "narrow"} bgMode={bgMode} onBgMode={(m) => { setBgMode(m); save(LS.bgMode, m); }} version={info?.version} notify={notifyOn} content={notifyContent} background={background} onBackground={(on) => { setBackground(on); save(LS.bg, on ? "1" : "0"); }} gmail={accounts.length ? accounts : email ? [{ email, active: true }] : []} imap={imapAccs} busy={signingIn}
           activeOnly={activeOnly} onActiveOnly={(on) => { setActiveOnly(on); save(LS.active, on ? "1" : "0"); }}
           onSignOut={() => { setSettingsOpen(false); void signOut(); }} onSignOutImap={(a) => { setSettingsOpen(false); void signOutImap(a); }}
           autoUpdate={autoUpdate} onAutoUpdate={toggleAuto} hasPrevious={!!updater.state?.hasPrevious}

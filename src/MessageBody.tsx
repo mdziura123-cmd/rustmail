@@ -171,9 +171,9 @@ function MessageContent({ m, strict }: { m: MessageView; strict: boolean }) {
         <div className="img-bar" role="status">
           {IS_ANDROID
             ? <span>Zablokowane obrazy: {clean.remoteImages}</span>
-            : <span>Zablokowano zdalne obrazy ({clean.remoteImages}) – mogą ujawniać, że otworzyłeś wiadomość.</span>}
-          <button className="small" onClick={() => setShowImages(true)}>{IS_ANDROID ? "Pokaż" : "Pokaż obrazy"}</button>
-          {!m.mine && !strict && <button className="small" onClick={() => { trustSender(); }} title={`Zawsze pokazuj obrazy od ${m.fromEmail}`}>{IS_ANDROID ? "Zawsze" : `Zawsze ufaj ${m.fromEmail}`}</button>}
+            : <span>Zablokowane obrazy: {clean.remoteImages} (mogą ujawnić, że otworzyłeś wiadomość)</span>}
+          <button className="small" onClick={() => setShowImages(true)}>Pokaż</button>
+          {!m.mine && !strict && <button className="small" onClick={() => { trustSender(); }} title={`Zawsze pokazuj obrazy od ${m.fromEmail}`}>{IS_ANDROID ? "Zawsze" : "Zawsze od tego nadawcy"}</button>}
         </div>
       )}
       {isTrusted && clean.remoteImages > 0 && (

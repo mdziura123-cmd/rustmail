@@ -21,7 +21,7 @@ import { useFlagsFirst, flagsFirst, setFlagsFirst } from "./listPrefs";
 import { PickBar, ReaderBar, ReplyBar, Sheet, SheetAct, SheetGroup } from "./Sheet";
 import { toggleViewTools } from "./readerPrefs";
 import { flagMatches, type FlagFilter } from "./searchQuery";
-import { FlagsFirstToggle, PrioFlag, PrioMenu } from "./PrioUi";
+import { PrioFlag, PrioMenu } from "./PrioUi";
 import { EmptyState, emptyFor, ListSkeleton } from "./Empty";
 import { printReader } from "./printing";
 import { dragSource, RowActions, usePullRefresh, type DragMail, type dropTarget, type RowAct, type swipeRow } from "./rowExtras";
@@ -252,7 +252,7 @@ export function ImapSidebarNav({ imap, drop }: { imap: ImapView; drop?: (folder:
   );
 }
 
-export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSelectAll, onClear, onBulk, rowMenu, menuButton, rowActs, rowSwipe, rowDrag, onPullRefresh, saveSearch, phone }: {
+export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSelectAll, onClear, onBulk, rowMenu, menuButton, rowActs, rowSwipe, rowDrag, onPullRefresh, saveSearch }: {
   imap: ImapView; role: string; openUid: number | null; selected: Set<number>;
   onRowClick: (e: React.MouseEvent, r: ImapRow) => void; onSelectAll: () => void; onClear: () => void; onBulk: (action: string) => void;
   /** Pozycje menu prawego przycisku dla wiadomości. */
@@ -266,8 +266,6 @@ export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSele
   onPullRefresh?: () => void;
   /** Przycisk „Zapisz wyszukiwanie” (gdy trwa wyszukiwanie). */
   saveSearch?: React.ReactNode;
-  /** Telefon: jeden przycisk „Więcej” zamiast rzędu ikon. */
-  phone?: boolean;
 }) {
   const cm = useContextMenu();
   const label = imap.unreadView ? "Nieprzeczytane" : imap.term ? `Wyniki: „${imap.term}”` : (folderDisplay(imap.folders)[imap.folder]?.label ?? "");
@@ -285,28 +283,19 @@ export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSele
         {menuButton}
         <h2>{label}{imap.account && <span className="head-acc"><span className="head-sep"> · </span>{imap.account}</span>}</h2>
         {imap.term && saveSearch}
-        {!phone && <FlagsFirstToggle />}
-        {!phone && <button className={"small thr-mode" + (threaded ? " on" : "")} aria-pressed={threaded}
-          title={threaded ? "Pokaż każdą wiadomość osobno" : "Grupuj wiadomości w rozmowy"}
-          onClick={() => { const v = !threaded; setThreaded(v); setThreadView(v); }}>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h12v8H8l-4 3zM10 16h6l4 3v-8h-2" /></svg>
-          <span>Rozmowy</span>
-        </button>}
         <ReceiveButton busy={imap.loading} onClick={imap.refresh} />
-        {phone && (
-          <button className="icon-btn" aria-label="Opcje listy" aria-haspopup="menu" onClick={(e) => {
-            const r = clientRect(e.currentTarget);
-            cm.show(r.right - 260, r.bottom + 4, [
-              { label: "Grupuj w rozmowy", icon: "reply", checked: threaded, onClick: () => { setThreaded(!threaded); setThreadView(!threaded); } },
-              { label: "Flagi na górze listy", icon: "flag", checked: flagsFirst(), onClick: () => setFlagsFirst(!flagsFirst()) },
-              "sep",
-              { label: "Zaznacz wszystkie", icon: "selectAll", disabled: imap.rows.length === 0, onClick: onSelectAll },
-            ]);
-          }}><ActIcon n="more" /></button>
-        )}
+        <button className="icon-btn" title="Opcje listy" aria-label="Opcje listy" aria-haspopup="menu" onClick={(e) => {
+          const r = clientRect(e.currentTarget);
+          cm.show(r.right - 260, r.bottom + 4, [
+            { label: "Grupuj w rozmowy", icon: "reply", checked: threaded, onClick: () => { setThreaded(!threaded); setThreadView(!threaded); } },
+            { label: "Flagi na górze listy", icon: "flag", checked: flagsFirst(), onClick: () => setFlagsFirst(!flagsFirst()) },
+            "sep",
+            { label: "Zaznacz wszystkie", icon: "selectAll", disabled: imap.rows.length === 0, onClick: onSelectAll },
+          ]);
+        }}><ActIcon n="more" /></button>
       </header>
       {imap.err && <p className="error pad" role="alert">{imap.err}</p>}
-      {selected.size > 0 && phone && (
+      {selected.size > 0 && (
         <PickBar count={selected.size} onClear={onClear} onMore={(e) => {
           const r = clientRect(e.currentTarget);
           cm.show(r.right - 260, r.bottom + 4, [
@@ -315,22 +304,10 @@ export function ImapListPane({ imap, role, openUid, selected, onRowClick, onSele
             { label: "Zaznacz wszystkie", icon: "selectAll", onClick: onSelectAll },
           ]);
         }}>
-          {role === "inbox" && <button aria-label="Archiwizuj zaznaczone" onClick={() => onBulk("archive")}><ActIcon n="archive" /></button>}
+          {role === "inbox" && <button title="Archiwizuj zaznaczone (e)" aria-label="Archiwizuj zaznaczone" onClick={() => onBulk("archive")}><ActIcon n="archive" /></button>}
           <button aria-label={role === "trash" ? "Przywróć zaznaczone z kosza" : "Usuń zaznaczone"} onClick={() => onBulk(role === "trash" ? "inbox" : "trash")}><ActIcon n={role === "trash" ? "restore" : "trash"} /></button>
-          <button aria-label="Oznacz zaznaczone jako przeczytane" onClick={() => onBulk("read")}><ActIcon n="read" /></button>
+          <button title="Oznacz zaznaczone jako przeczytane (Shift+I)" aria-label="Oznacz zaznaczone jako przeczytane" onClick={() => onBulk("read")}><ActIcon n="read" /></button>
         </PickBar>
-      )}
-      {selected.size > 0 && !phone && (
-        <div className="bulkbar" role="toolbar" aria-label="Akcje na zaznaczonych">
-          <strong>Zaznaczono: {selected.size}</strong>
-          <button className="small" title="Zaznacz wszystkie na liście (Ctrl+A)" aria-label="Zaznacz wszystkie na liście (Ctrl+A)" onClick={onSelectAll}><ActIcon n="selectAll"/></button>
-          {role === "inbox" && <button className="small" title="Archiwizuj zaznaczone (e)" aria-label="Archiwizuj zaznaczone (e)" onClick={() => onBulk("archive")}><ActIcon n="archive"/></button>}
-          <button className="small" title={role === "trash" ? "Przywróć zaznaczone z kosza" : "Usuń zaznaczone – przenieś do kosza (Delete)"} aria-label={role === "trash" ? "Przywróć zaznaczone z kosza" : "Usuń zaznaczone – przenieś do kosza (Delete)"} onClick={() => onBulk(role === "trash" ? "inbox" : "trash")}><ActIcon n={role === "trash" ? "restore" : "trash"} /></button>
-          <button className="small" title={role === "spam" ? "To nie spam – przenieś zaznaczone do skrzynki" : "Oznacz zaznaczone jako spam (!)"} aria-label={role === "spam" ? "To nie spam – przenieś zaznaczone do skrzynki" : "Oznacz zaznaczone jako spam (!)"} onClick={() => onBulk(role === "spam" ? "inbox" : "spam")}><ActIcon n={role === "spam" ? "notspam" : "spam"} /></button>
-          <button className="small" title="Oznacz zaznaczone jako przeczytane (Shift+I)" aria-label="Oznacz zaznaczone jako przeczytane (Shift+I)" onClick={() => onBulk("read")}><ActIcon n="read"/></button>
-          <button className="small" title="Oznacz zaznaczone jako nieprzeczytane (Shift+U)" aria-label="Oznacz zaznaczone jako nieprzeczytane (Shift+U)" onClick={() => onBulk("unread")}><ActIcon n="unread"/></button>
-          <button className="small" title="Odznacz wszystko (Esc)" aria-label="Odznacz wszystko (Esc)" onClick={onClear}><ActIcon n="clear"/></button>
-        </div>
       )}
       {imap.loading && !imap.err && imap.rows.length === 0 && <ListSkeleton />}
       {!imap.loading && !imap.err && imap.rows.length === 0 && <EmptyState {...emptyFor(imap.unreadView ? "unread" : role, Boolean(imap.term))} />}
@@ -379,8 +356,7 @@ interface ReaderProps {
   /** Szybka odpowiedź spod wiadomości (tekst, czy wszystkim, czy wysłać od razu). */
   onQuickReply?: (m: ImapMsg, text: string, all: boolean, send: boolean) => void;
   /** Przycisk „Wróć do listy” w wąskim układzie okna. */
-  backButton?: React.ReactNode;
-  /** Telefon: powrót do listy; włącza układ z paskiem u góry i odpowiedzią na dole. */
+  /** Powrót do listy, gdy lista i wiadomość nie mieszczą się obok siebie. */
   onBack?: () => void;
   account: string;
   folder: string;
@@ -407,11 +383,10 @@ interface ReaderProps {
   onSenderSpam?: (moved: number) => void;
 }
 
-export function ImapReader({ account, folder, role, uid, onChanged, onCompose, onCalendar, onMoved, onEditDraft, pending, onPendingDone, onMail, onSenderSpam, keys = true, backButton, onBack, onQuickReply, thread, onOpenUid, onSearchFrom }: ReaderProps) {
+export function ImapReader({ account, folder, role, uid, onChanged, onCompose, onCalendar, onMoved, onEditDraft, pending, onPendingDone, onMail, onSenderSpam, keys = true, onBack, onQuickReply, thread, onOpenUid, onSearchFrom }: ReaderProps) {
   const [msg, setMsg] = useState<ImapMsg | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const more = useContextMenu();
   const [sheet, setSheet] = useState(false);
   useEffect(() => { setNote(null); setSheet(false); toggleViewTools(false); }, [uid]);
   const [loading, setLoading] = useState(false);
@@ -500,17 +475,17 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
 
   return (
     <main className="reader" aria-label="Wiadomość">
-      {uid !== null && !onBack && backButton}
-      {uid !== null && onBack && (
+      {uid !== null && (
         <ReaderBar onBack={onBack}>
           {msg && (
             <>
-              {role === "inbox" && <button aria-label="Archiwizuj" onClick={() => void act("archive")}><ActIcon n="archive" /></button>}
+              {role === "inbox" && <button title="Archiwizuj (e)" aria-label="Archiwizuj" onClick={() => void act("archive")}><ActIcon n="archive" /></button>}
               {role === "trash"
-                ? <button aria-label="Przywróć z kosza" onClick={() => void act("inbox")}><ActIcon n="restore" /></button>
-                : <button aria-label="Usuń" onClick={() => void act("trash")}><ActIcon n="trash" /></button>}
-              <button aria-label="Oznacz jako nieprzeczytaną i wróć" onClick={() => { void act("unread").then(onBack); }}><ActIcon n="unread" /></button>
-              <button aria-label="Więcej akcji" aria-haspopup="dialog" onClick={() => setSheet(true)}><ActIcon n="more" /></button>
+                ? <button title="Przywróć z kosza" aria-label="Przywróć z kosza" onClick={() => void act("inbox")}><ActIcon n="restore" /></button>
+                : <button title="Usuń – przenieś do kosza (Delete)" aria-label="Usuń" onClick={() => void act("trash")}><ActIcon n="trash" /></button>}
+              <button title="Oznacz jako nieprzeczytaną (Shift+U)" aria-label="Oznacz jako nieprzeczytaną i wróć" onClick={() => { void act("unread").then(onBack); }}><ActIcon n="unread" /></button>
+              {!onBack && <button title={msg.starred ? "Usuń gwiazdkę (s)" : "Dodaj gwiazdkę (s)"} aria-label={msg.starred ? "Usuń gwiazdkę" : "Dodaj gwiazdkę"} aria-pressed={msg.starred} onClick={() => void act(msg.starred ? "unstar" : "star")}><ActIcon n="star" filled={msg.starred} /></button>}
+              <button className="rd-more" title="Więcej akcji" aria-label="Więcej akcji" aria-haspopup="dialog" onClick={() => setSheet(true)}><ActIcon n="more" /></button>
             </>
           )}
         </ReaderBar>
@@ -523,40 +498,6 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
         <>
           <header className="reader-head with-cmdbar">
             <h2>{msg.subject || "(bez tematu)"}</h2>
-            {!onBack && <div className="tools actions cmdbar" role="toolbar" aria-label="Akcje na wiadomości">
-              <div className="tgroup" role="group" aria-label="Odpowiedź">
-                {role === "drafts" && onEditDraft && <button title="Edytuj wersję roboczą" aria-label="Edytuj wersję roboczą" className="primary" onClick={() => onEditDraft(msg)}><ActIcon n="edit"/></button>}
-                <button title="Odpowiedz nadawcy (r)" aria-label="Odpowiedz nadawcy (r)" className={role === "drafts" ? "" : "primary"} onClick={() => onCompose("reply", msg)}><ActIcon n="reply"/></button>
-                <button title="Odpowiedz wszystkim (a)" aria-label="Odpowiedz wszystkim (a)" onClick={() => onCompose("replyAll", msg)}><ActIcon n="replyAll"/></button>
-                <button title="Przekaż dalej (f)" aria-label="Przekaż dalej (f)" onClick={() => onCompose("forward", msg)}><ActIcon n="forward"/></button>
-              </div>
-              <div className="tgroup" role="group" aria-label="Przenieś">
-                {role === "inbox" && <button title="Archiwizuj (e)" aria-label="Archiwizuj (e)" onClick={() => void act("archive")}><ActIcon n="archive"/></button>}
-                {!["inbox", "trash", "spam"].includes(role) && <button title="Przenieś do skrzynki odbiorczej" aria-label="Przenieś do skrzynki odbiorczej" onClick={() => void act("inbox")}><ActIcon n="inbox"/></button>}
-                {role === "trash" ? <button title="Przywróć z kosza" aria-label="Przywróć z kosza" onClick={() => void act("inbox")}><ActIcon n="restore"/></button> : <button title="Usuń – przenieś do kosza (Delete)" aria-label="Usuń – przenieś do kosza (Delete)" onClick={() => void act("trash")}><ActIcon n="trash"/></button>}
-                {role === "spam" ? <button title="To nie jest spam – przenieś do skrzynki" aria-label="To nie jest spam – przenieś do skrzynki" onClick={() => void act("inbox")}><ActIcon n="notspam"/></button> : <button title="Oznacz jako spam (!)" aria-label="Oznacz jako spam (!)" onClick={() => void act("spam")}><ActIcon n="spam"/></button>}
-                {!["spam", "sent", "drafts"].includes(role) && (
-                  <SenderSpamButton kind="imap" account={account} email={emailOf(msg.from)} onError={(m) => setErr(m)}
-                    onDone={(n) => onSenderSpam?.(n)} />
-                )}
-              </div>
-              <div className="tgroup" role="group" aria-label="Oznacz">
-                <button title={msg.unread ? "Oznacz jako przeczytaną (Shift+I)" : "Oznacz jako nieprzeczytaną (Shift+U)"} aria-label={msg.unread ? "Oznacz jako przeczytaną (Shift+I)" : "Oznacz jako nieprzeczytaną (Shift+U)"} onClick={() => void act(msg.unread ? "read" : "unread")}><ActIcon n={msg.unread ? "read" : "unread"} /></button>
-                <button title={msg.starred ? "Usuń gwiazdkę (s)" : "Dodaj gwiazdkę (s)"} aria-label={msg.starred ? "Usuń gwiazdkę (s)" : "Dodaj gwiazdkę (s)"} aria-pressed={msg.starred} onClick={() => void act(msg.starred ? "unstar" : "star")}><ActIcon n="star" filled={msg.starred} /></button>
-                <PrioMenu itemKey={imapPrioKey(account, folder, msg.uid)} onError={(m) => setErr(m)} />
-                {role !== "sent" && role !== "drafts" && <MuteButton kind="i" account={account} item={msg.subject} onToast={(t) => setNote(t)} />}
-              </div>
-              <div className="tgroup" role="group" aria-label="Więcej">
-                <button title="Więcej: drukuj, kalendarz" aria-label="Więcej akcji" aria-haspopup="menu"
-                  onClick={(e) => {
-                    const r = clientRect(e.currentTarget);
-                    const items: MenuEntry[] = IS_ANDROID ? [] : [{ label: "Drukuj lub zapisz jako PDF", icon: "print", onClick: () => void printReader() }];
-                    if (onCalendar) items.push({ label: "Dodaj do kalendarza", icon: "calendar", onClick: () => onCalendar(msg.subject, msg.text || "") });
-                    more.show(Math.max(8, r.right - 240), r.bottom + 4, items);
-                  }}><ActIcon n="more"/></button>
-              </div>
-            </div>}
-            {more.menu}
           </header>
           <RiskBanner messages={[toView(msg)]} dismissed={!!msg.dismissed} onSafe={(safe) => void markSafe(safe)} />
           {thread && thread.length > 1 && onOpenUid && (
@@ -583,7 +524,6 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
                 </span>
                 <time>{fmtFull(msg.dateMs)}</time>
               </div>
-              <p className="hint msg-to">Do: {msg.to}{msg.cc ? ` · Kopia: ${msg.cc}` : ""}</p>
               {role !== "sent" && role !== "drafts" && (
                 <MessageMeta m={toView(msg)} verifier="wp" loadSource={() => api.imapSource(account, folder, msg.uid)}
                   onMail={(to, sub, b) => onMail?.(to, sub, b)} />
@@ -607,17 +547,17 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
                 onSend={(text, all, send) => onQuickReply(msg, text, all, send)} />
             )}
           </div>
-          {onBack && role === "drafts" && onEditDraft && (
+          {role === "drafts" && onEditDraft && (
             <div className="rd-bottom"><button className="primary" onClick={() => onEditDraft(msg)}><ActIcon n="edit" /><span>Edytuj wersję roboczą</span></button></div>
           )}
-          {onBack && role !== "drafts" && (
+          {role !== "drafts" && (
             <ReplyBar onReply={() => onCompose("reply", msg)} onForward={() => onCompose("forward", msg)}
               onAll={msg.cc.trim() || msg.to.includes(",") ? () => onCompose("replyAll", msg) : undefined} />
           )}
-          {onBack && sheet && (
+          {sheet && (
             <Sheet title="Więcej akcji" onClose={() => setSheet(false)}>
               <SheetGroup title="Oznacz">
-                <button onClick={() => void act(msg.starred ? "unstar" : "star")}><ActIcon n="star" filled={msg.starred} /></button>
+                <button aria-pressed={msg.starred} onClick={() => void act(msg.starred ? "unstar" : "star")}><ActIcon n="star" filled={msg.starred} /></button>
                 <PrioMenu itemKey={imapPrioKey(account, folder, msg.uid)} onError={(m) => setErr(m)} />
                 {role !== "sent" && role !== "drafts" && <MuteButton kind="i" account={account} item={msg.subject} onToast={(t) => setNote(t)} />}
               </SheetGroup>
@@ -630,6 +570,7 @@ export function ImapReader({ account, folder, role, uid, onChanged, onCompose, o
               </SheetGroup>
               <SheetGroup title="Inne">
                 {onCalendar && <SheetAct icon="calendar" label="Do kalendarza" onClick={() => onCalendar(msg.subject, msg.text || "")} />}
+                {!IS_ANDROID && <SheetAct icon="print" label="Drukuj / PDF" onClick={() => void printReader()} />}
                 <SheetAct icon="gear" label="Widok i tekst" onClick={() => toggleViewTools()} />
               </SheetGroup>
             </Sheet>

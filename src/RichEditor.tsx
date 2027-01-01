@@ -1,3 +1,4 @@
+import { IS_ANDROID } from "./platform";
 import { rectZoom } from "./display";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ActIcon } from "./ActIcon";
@@ -21,8 +22,8 @@ interface Props {
   onChange: (html: string) => void;
   disabled?: boolean;
   apiRef?: { current: EditorApi | null };
-  /** Telefon: dodatkowe przyciski dolnego paska (załącznik, pisownia); formatowanie rozwija się przyciskiem „Aa”. */
-  phoneBar?: React.ReactNode;
+  /** Dodatkowe przyciski dolnego paska (załącznik, pisownia); formatowanie rozwija się przyciskiem „Aa”. */
+  bar: React.ReactNode;
 }
 
 const WORD_CH = "\\p{L}\\p{M}\\p{N}_'’";
@@ -33,7 +34,7 @@ const wordRe = (w: string) => new RegExp(`(?<![${WORD_CH}])${esc(w)}(?![${WORD_C
  * Prosty edytor tekstu sformatowanego (pogrubienie, kursywa, podkreślenie, listy, linki).
  * Wklejany tekst jest zawsze zwykłym tekstem, a upuszczanie plików/HTML jest blokowane.
  */
-export function RichEditor({ initialHtml, onChange, disabled, apiRef, phoneBar }: Props) {
+export function RichEditor({ initialHtml, onChange, disabled, apiRef, bar }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const savedRange = useRef<Range | null>(null);
   const [linkOpen, setLinkOpen] = useState(false);
@@ -93,7 +94,7 @@ export function RichEditor({ initialHtml, onChange, disabled, apiRef, phoneBar }
   }, []);
 
   /** Podpowiedź „Napisz wiadomość…” widać tylko w pustym polu. */
-  const markBlank = () => { const el = ref.current; if (el && phoneBar) el.classList.toggle("blank", !(el.textContent ?? "").trim() && !el.querySelector("img, li, blockquote")); };
+  const markBlank = () => { const el = ref.current; if (el) el.classList.toggle("blank", !(el.textContent ?? "").trim() && !el.querySelector("img, li, blockquote")); };
   useEffect(markBlank);
   const emit = () => { markBlank(); onChange(ref.current?.innerHTML ?? ""); };
 
@@ -190,7 +191,7 @@ export function RichEditor({ initialHtml, onChange, disabled, apiRef, phoneBar }
     emit();
   };
 
-  const [fmt, setFmt] = useState(false);
+  const [fmt, setFmt] = useState(!IS_ANDROID);
   const cmd = (name: string, value?: string) => {
     ref.current?.focus();
     document.execCommand(name, false, value);
@@ -253,8 +254,8 @@ export function RichEditor({ initialHtml, onChange, disabled, apiRef, phoneBar }
   );
 
   return (
-    <div className={"editor" + (phoneBar ? " phone-ed" : "")}>
-      {(!phoneBar || fmt) && <div className="toolbar" role="toolbar" aria-label="Formatowanie">
+    <div className={"editor"}>
+      {fmt && <div className="toolbar" role="toolbar" aria-label="Formatowanie">
         {btn("B", "Pogrubienie", () => cmd("bold"), "b")}
         {btn("I", "Kursywa", () => cmd("italic"), "i")}
         {btn("U", "Podkreślenie", () => cmd("underline"), "u")}
@@ -274,11 +275,6 @@ export function RichEditor({ initialHtml, onChange, disabled, apiRef, phoneBar }
         {btn(<ActIcon n="olist" />, "Lista numerowana", () => cmd("insertOrderedList"))}
         {btn(<ActIcon n="link" />, "Wstaw link", () => { rememberSelection(); setLinkOpen((v) => !v); })}
         {btn(<ActIcon n="eraser" />, "Usuń formatowanie zaznaczenia", () => cmd("removeFormat"))}
-        {!phoneBar && btn(
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="9" /><path d="M8.5 14.5c1 1.4 2.2 2 3.5 2s2.5-.6 3.5-2" /><path d="M9 9.5v.5M15 9.5v.5" />
-          </svg>,
-          "Wstaw emotkę", () => { rememberSelection(); setEmojiOpen((v) => !v); })}
       </div>}
       {emojiOpen && (
         <div className="emoji-pop" role="listbox" aria-label="Emotki">
@@ -306,18 +302,16 @@ export function RichEditor({ initialHtml, onChange, disabled, apiRef, phoneBar }
         </div>
       )}
       <div ref={ref} className="editable" contentEditable={!disabled} suppressContentEditableWarning
-        role="textbox" aria-multiline="true" data-placeholder={phoneBar ? "Napisz wiadomość…" : undefined} aria-label="Treść wiadomości"
+        role="textbox" aria-multiline="true" data-placeholder="Napisz wiadomość…" aria-label="Treść wiadomości"
         onInput={() => { emit(); requestAnimationFrame(drawMarks); }} onContextMenu={onContext} onBlur={rememberSelection} onPaste={onPaste} onDrop={(e) => e.preventDefault()} />
       <div ref={overlay} className="spell-overlay" aria-hidden="true" />
-      {phoneBar && (
-        <div className="ed-bar" role="toolbar" aria-label="Narzędzia wiadomości">
-          <button type="button" className={fmt ? "on" : ""} aria-pressed={fmt} aria-label="Formatowanie tekstu" onMouseDown={(e) => e.preventDefault()} onClick={() => { setEmojiOpen(false); setFmt((v) => !v); }}><b>Aa</b></button>
-          <button type="button" className={emojiOpen ? "on" : ""} aria-pressed={emojiOpen} aria-label="Wstaw emotkę" onMouseDown={(e) => e.preventDefault()} onClick={() => { rememberSelection(); setFmt(false); setEmojiOpen((v) => !v); }}>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M8.5 14.5c1 1.4 2.2 2 3.5 2s2.5-.6 3.5-2M9 9.5v.5M15 9.5v.5" /></svg>
-          </button>
-          {phoneBar}
-        </div>
-      )}
+      <div className="ed-bar" role="toolbar" aria-label="Narzędzia wiadomości">
+        <button type="button" className={fmt ? "on" : ""} aria-pressed={fmt} title="Formatowanie tekstu" aria-label="Formatowanie tekstu" onMouseDown={(e) => e.preventDefault()} onClick={() => { setEmojiOpen(false); setFmt((v) => !v); }}><b>Aa</b></button>
+        <button type="button" className={emojiOpen ? "on" : ""} aria-pressed={emojiOpen} title="Wstaw emotkę" aria-label="Wstaw emotkę" onMouseDown={(e) => e.preventDefault()} onClick={() => { rememberSelection(); if (IS_ANDROID) setFmt(false); setEmojiOpen((v) => !v); }}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M8.5 14.5c1 1.4 2.2 2 3.5 2s2.5-.6 3.5-2M9 9.5v.5M15 9.5v.5" /></svg>
+        </button>
+        {bar}
+      </div>
     </div>
   );
 }

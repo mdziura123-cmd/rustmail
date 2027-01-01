@@ -29,9 +29,6 @@
 
 .att-list { list-style: none; margin: 0 18px 8px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
 .att-list li { display: flex; gap: 10px; align-items: center; padding: 4px 10px; border: 1px dashed var(--line); border-radius: 8px; font-size: var(--fs-sm); }
-.compose-foot { display: flex; align-items: center; gap: 10px; padding: 10px 18px 14px; border-top: 1px solid var(--line); }
-.compose-foot button:not(.primary) { padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; }
-.compose-foot .small { padding: 4px 10px; }
 
 .toast { position: fixed; left: 50%; bottom: 44px; transform: translateX(-50%); display: flex; align-items: center; gap: 12px; padding: 10px 14px; background: var(--ink); color: var(--bg); border-radius: 10px; box-shadow: var(--shadow); z-index: 20; max-width: min(560px, 92vw); }
 .toast .small { border-color: color-mix(in srgb, var(--bg) 40%, transparent); color: var(--bg); }
@@ -131,7 +128,6 @@
 li { position: relative; }
 li.picked .row { background: var(--sel); box-shadow: inset 3px 0 0 var(--accent); }
 .row { user-select: none; }
-.bulkbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 18px; border-bottom: 1px solid var(--line); background: var(--panel-2); font-size: 13px; }
 .keys { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
 .keys th { text-align: left; padding: 4px 12px 4px 0; white-space: nowrap; font-weight: 400; }
 .keys td { padding: 4px 0; }
@@ -278,8 +274,6 @@ kbd { padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; backg
 .lock-form input { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--ink); }
 
 /* OpenPGP */
-.compose-foot .sep { align-self: stretch; width: 1px; background: var(--line); margin: 2px 0; }
-.compose-foot button.toggle.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .pgp-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 2px 0 8px; font-size: var(--fs-sm); }
 .pgp-bar.enc { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
 .pgp-bar .chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); cursor: default; }

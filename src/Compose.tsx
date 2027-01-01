@@ -390,31 +390,22 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
   return (
     <section className="compose" aria-label={MODE_TITLE[init.mode]}>
       <header className="compose-head">
-        {IS_ANDROID && <button className="small" disabled={sending} data-back title="Zamknij" aria-label="Zamknij" onClick={() => void requestClose()}><ActIcon n="clear" /></button>}
+        <button className="small" disabled={sending} data-back title="Zamknij (Esc)" aria-label="Zamknij" onClick={() => void requestClose()}><ActIcon n="clear" /></button>
         {!(IS_ANDROID && init.mode === "new") && <h2>{MODE_TITLE[init.mode]}</h2>}
         <span className="status-text" aria-live="polite">{status}</span>
         <span className="grow" />
-        {IS_ANDROID ? (
-          <>
-            <button className="small" disabled={sending} title="Więcej" aria-label="Więcej opcji wiadomości" onMouseDown={keepFocus} onClick={(e) => {
-              const b = clientRect(e.currentTarget);
-              const at = [Math.max(8, b.right - 240), b.bottom + 4] as const;
-              tplMenu.show(...at, [
-                { label: "Zaplanuj wysyłkę", icon: "clock", onClick: toggleSched },
-                { label: "Wstaw szablon", icon: "list", onClick: () => tplMenu.show(...at, templateItems()) },
-                { label: "Zapisz wersję roboczą", icon: "save", onClick: () => void saveDraft(true) },
-                "sep",
-                { label: discardLabel, icon: "trash", danger: true, onClick: () => void discard() },
-              ]);
-            }}><ActIcon n="more" /></button>
-            <button className="small primary" disabled={sending} title={sending ? "Wysyłanie…" : "Wyślij"} aria-label={sending ? "Wysyłanie…" : "Wyślij"} aria-busy={sending} onMouseDown={keepFocus} onClick={send}><ActIcon n="send" /><span>{sending ? "Wysyłam…" : "Wyślij"}</span></button>
-          </>
-        ) : (
-          <>
-            <button className="small" disabled={sending} title="Zapisz wersję roboczą" aria-label="Zapisz wersję roboczą" onClick={() => void saveDraft(true)}><ActIcon n="save" /></button>
-            <button className="small" disabled={sending} data-back title="Zamknij" aria-label="Zamknij" onClick={() => void requestClose()}><ActIcon n="clear" /></button>
-          </>
-        )}
+        <button className="small" disabled={sending} title="Więcej" aria-label="Więcej opcji wiadomości" onMouseDown={keepFocus} onClick={(e) => {
+          const b = clientRect(e.currentTarget);
+          const at = [Math.max(8, b.right - 240), b.bottom + 4] as const;
+          tplMenu.show(...at, [
+            { label: "Zaplanuj wysyłkę", icon: "clock", onClick: toggleSched },
+            { label: "Wstaw szablon", icon: "list", onClick: () => tplMenu.show(...at, templateItems()) },
+            { label: "Zapisz wersję roboczą", icon: "save", onClick: () => void saveDraft(true) },
+            "sep",
+            { label: discardLabel, icon: "trash", danger: true, onClick: () => void discard() },
+          ]);
+        }}><ActIcon n="more" /></button>
+        <button className="small primary" disabled={sending} title={sending ? "Wysyłanie…" : "Wyślij"} aria-label={sending ? "Wysyłanie…" : "Wyślij"} aria-busy={sending} onMouseDown={keepFocus} onClick={send}><ActIcon n="send" /><span>{sending ? "Wysyłam…" : "Wyślij"}</span></button>
       </header>
 
       {confirmClose && (
@@ -426,7 +417,7 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
         </div>
       )}
 
-      {IS_ANDROID && notices}
+      {notices}
 
       <div className="fields">
         {senders && senders.length > 1 && init.mode === "new" && (
@@ -438,9 +429,9 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
         )}
         <label><span>Do</span>
           <AddressInput label="Do" value={to} onChange={(v) => { setTo(v); markDirty(); }} placeholder={IS_ANDROID ? "Adres e-mail" : "adres@example.com, drugi@example.com"} disabled={sending} />
-          {IS_ANDROID && !showCc && <button type="button" className="cc-btn" onClick={(e) => { e.preventDefault(); setShowCc(true); }}>DW</button>}
+          {!showCc && <button type="button" className="cc-btn" title="Dodaj DW / UDW" aria-label="Dodaj DW / UDW" onClick={(e) => { e.preventDefault(); setShowCc(true); }}>DW</button>}
         </label>
-        {showCc ? (
+        {showCc && (
           <>
             <label><span>DW</span>
               <AddressInput label="DW" value={cc} onChange={(v) => { setCc(v); markDirty(); }} disabled={sending} />
@@ -449,31 +440,38 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
               <AddressInput label="UDW" value={bcc} onChange={(v) => { setBcc(v); markDirty(); }} disabled={sending} />
             </label>
           </>
-        ) : !IS_ANDROID && (
-          <button className="linklike plain" title="Dodaj DW / UDW" aria-label="Dodaj DW / UDW" onClick={() => setShowCc(true)}><ActIcon n="plus" /></button>
         )}
         <label className="f-subj"><span>Temat</span>
-          <input placeholder={IS_ANDROID ? "Temat" : undefined} value={subject} onChange={(e) => { setSubject(e.target.value); markDirty(); }} disabled={sending} />
+          <input placeholder="Temat" value={subject} onChange={(e) => { setSubject(e.target.value); markDirty(); }} disabled={sending} />
         </label>
       </div>
 
       {init.note && <p className="note">{init.note}</p>}
       {(pgpSign || pgpEncrypt || pgpKey) && <PgpLine check={pgpCheck} sign={pgpSign} encrypt={pgpEncrypt} attach={pgpKey} />}
 
-      {IS_ANDROID && attList}
-      <RichEditor phoneBar={IS_ANDROID ? (
+      {attList}
+      <RichEditor bar={(
         <>
-          <button type="button" disabled={sending} aria-label="Dodaj załącznik" onClick={() => fileRef.current?.click()}><ActIcon n="attach" /></button>
+          <button type="button" disabled={sending} title="Dodaj załącznik" aria-label="Dodaj załącznik" onClick={() => fileRef.current?.click()}><ActIcon n="attach" /></button>
+          {/* OpenPGP wymaga programu GnuPG, którego na Androidzie nie ma. */}
+          {!IS_ANDROID && (
+            <>
+              <span className="sep" />
+              <button type="button" disabled={sending} className={pgpSign ? "on" : ""} aria-pressed={pgpSign}
+                title={pgpSign ? "Podpis OpenPGP: włączony" : "Podpisz OpenPGP (odbiorca sprawdzi, że to od Ciebie)"}
+                aria-label="Podpisz OpenPGP" onClick={() => setPgpSign((v) => !v)}><ActIcon n="seal" /></button>
+              <button type="button" disabled={sending} className={pgpEncrypt ? "on" : ""} aria-pressed={pgpEncrypt}
+                title={pgpEncrypt ? "Szyfrowanie OpenPGP: włączone" : "Zaszyfruj OpenPGP (przeczytają tylko odbiorcy)"}
+                aria-label="Zaszyfruj OpenPGP" onClick={() => { setPgpEncrypt((v) => !v); markDirty(); }}><ActIcon n="lock" /></button>
+              <button type="button" disabled={sending} className={pgpKey ? "on" : ""} aria-pressed={pgpKey}
+                title={pgpKey ? "Mój klucz publiczny zostanie dołączony" : "Dołącz mój klucz publiczny OpenPGP"}
+                aria-label="Dołącz mój klucz publiczny OpenPGP" onClick={() => setPgpKey((v) => !v)}><ActIcon n="key" /></button>
+            </>
+          )}
           <span className="grow" />
           <SpellBar compact getHtml={() => html.current} tick={spellTick} api={editorApi} />
         </>
-      ) : undefined} initialHtml={init.html} disabled={sending} apiRef={editorApi} onChange={(h) => { html.current = h; markDirty(); setSpellTick((t) => t + 1); }} />
-      {!IS_ANDROID && <SpellBar getHtml={() => html.current} tick={spellTick} api={editorApi} />}
-
-      {!IS_ANDROID && attList}
-
-      {!IS_ANDROID && notices}
-
+      )} initialHtml={init.html} disabled={sending} apiRef={editorApi} onChange={(h) => { html.current = h; markDirty(); setSpellTick((t) => t + 1); }} />
       {undoLeft !== null && (
         <div className="undo-send" role="alertdialog" aria-live="assertive">
           <div className="undo-card">
@@ -514,30 +512,6 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
         </div>
       )}
       <input ref={fileRef} type="file" multiple hidden onChange={(e) => void addFiles(e.target.files)} />
-      {!IS_ANDROID && <footer className="compose-foot">
-        <button className="primary" disabled={sending} title={sending ? "Wysyłanie…" : "Wyślij"} aria-label={sending ? "Wysyłanie…" : "Wyślij"} aria-busy={sending} onClick={send}><ActIcon n="send" /></button>
-        <button disabled={sending} title="Zaplanuj wysyłkę" aria-label="Zaplanuj wysyłkę" aria-expanded={schedOpen} onClick={toggleSched}><ActIcon n="clock" /></button>
-        <button disabled={sending} title="Wstaw szablon odpowiedzi" aria-label="Wstaw szablon odpowiedzi" onMouseDown={(e) => e.preventDefault()} onClick={(e) => {
-          const r = clientRect(e.currentTarget);
-          const items = templateItems();
-          tplMenu.show(r.left, r.top - 8 - Math.min(items.length, 8) * 34, items);
-        }}><ActIcon n="list" /></button>
-        <button disabled={sending} title="Dodaj załącznik" aria-label="Dodaj załącznik" onClick={() => fileRef.current?.click()}><ActIcon n="attach" /></button>
-        <span className="sep" />
-        <button disabled={sending} className={pgpSign ? "toggle on" : "toggle"} aria-pressed={pgpSign}
-          title={pgpSign ? "Podpis OpenPGP: włączony" : "Podpisz OpenPGP (odbiorca sprawdzi, że to od Ciebie)"}
-          aria-label="Podpisz OpenPGP" onClick={() => setPgpSign((v) => !v)}><ActIcon n="seal" /></button>
-        <button disabled={sending} className={pgpEncrypt ? "toggle on" : "toggle"} aria-pressed={pgpEncrypt}
-          title={pgpEncrypt ? "Szyfrowanie OpenPGP: włączone" : "Zaszyfruj OpenPGP (przeczytają tylko odbiorcy)"}
-          aria-label="Zaszyfruj OpenPGP" onClick={() => { setPgpEncrypt((v) => !v); markDirty(); }}><ActIcon n="lock" /></button>
-        <button disabled={sending} className={pgpKey ? "toggle on" : "toggle"} aria-pressed={pgpKey}
-          title={pgpKey ? "Mój klucz publiczny zostanie dołączony" : "Dołącz mój klucz publiczny OpenPGP"}
-          aria-label="Dołącz mój klucz publiczny OpenPGP" onClick={() => setPgpKey((v) => !v)}><ActIcon n="key" /></button>
-        <span className="grow" />
-        <button className="small warn" disabled={sending} title={discardLabel} aria-label={discardLabel} onClick={() => void discard()}>
-          <ActIcon n="trash" />
-        </button>
-      </footer>}
       {tplMenu.menu}
     </section>
   );

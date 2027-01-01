@@ -22,7 +22,7 @@ import { AndroidBackground, AndroidNotify } from "./AndroidNotify";
 export type SettingsTarget = "signature" | "senders" | "offline" | "spam" | "import" | "addGmail" | "addImap";
 
 interface Props {
-  /** Telefon: lista działów i osobny ekran każdego działu zamiast przewijanych zakładek. */
+  /** Telefon i wąskie okno: lista działów i osobny ekran każdego działu zamiast przewijanych zakładek. */
   phone: boolean;
   gmail: Account[];
   imap: ImapAccount[];
@@ -77,12 +77,13 @@ const TABS = [
   { id: "log", label: "Dziennik", icon: "M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01" },
 ] as const;
 type Tab = (typeof TABS)[number]["id"];
-/** Telefon: działy w grupach z krótkim opisem. Bez skrótów klawiszowych i OpenPGP – na telefonie nie działają. */
-const PHONE_GROUPS: { title: string; tabs: [Tab, string][] }[] = [
+/** Działy w grupach, z krótkim opisem (telefon). OpenPGP i skróty klawiszowe są tylko na komputerze. */
+const DESKTOP_ONLY: Tab[] = ["pgp", "shortcuts"];
+const GROUPS: { title: string; tabs: [Tab, string][] }[] = [
   { title: "Aplikacja", tabs: [["general", "Motyw, skala, lista wiadomości"], ["notify", "Nowa poczta, praca w tle, bateria"], ["weather", "Miasto i pogoda na pasku"]] },
   { title: "Poczta", tabs: [["accounts", "Dodawanie i wylogowanie"], ["mail", "Podpis, reguły, szablony, offline"], ["contacts", "Zapisane adresy"], ["autoreply", "Odpowiedź w czasie nieobecności"], ["translate", "Tłumaczenie wiadomości"]] },
-  { title: "Ochrona", tabs: [["spam", "Wykrywanie spamu"], ["security", "Kod PIN i blokada"], ["backup", "Zapis i przywracanie danych"]] },
-  { title: "Program", tabs: [["updates", "Wersja i nowości"], ["log", "Zdarzenia do diagnozy"]] },
+  { title: "Ochrona", tabs: [["spam", "Wykrywanie spamu"], ["security", "Kod PIN i blokada"], ["pgp", "Klucze i szyfrowanie"], ["backup", "Zapis i przywracanie danych"]] },
+  { title: "Program", tabs: [["shortcuts", "Zmiana klawiszy"], ["updates", "Wersja i nowości"], ["log", "Zdarzenia do diagnozy"]] },
 ];
 const TAB_KEY = "rm.settingsTab";
 
@@ -303,7 +304,9 @@ export function SettingsDialog(p: Props) {
   const [business, setBusinessState] = useState(getBusiness);
   const [q, setQ] = useState("");
   const qn = norm(q.trim());
-  const shown = qn ? TABS.filter((t) => norm(t.label + " " + KEYWORDS[t.id]).includes(qn)) : TABS;
+  /** Działy w kolejności z listy, po przefiltrowaniu wyszukiwarką. */
+  const order = GROUPS.flatMap((g) => g.tabs).map(([id]) => TABS.find((t) => t.id === id) ?? TABS[0])
+    .filter((t) => !(IS_ANDROID && DESKTOP_ONLY.includes(t.id)) && (!qn || norm(t.label + " " + KEYWORDS[t.id]).includes(qn)));
   const [trayOk, setTrayOk] = useState<boolean | null>(null);
   const [closeMode, setCloseMode] = useState<string>(() => { try { return localStorage.getItem("rm.closemode") === "taskbar" ? "taskbar" : "tray"; } catch { return "tray"; } });
   const setTab = (t: Tab) => {
@@ -336,9 +339,9 @@ export function SettingsDialog(p: Props) {
     const d = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : e.key === "ArrowUp" || e.key === "ArrowLeft" ? -1 : 0;
     if (!d) return;
     e.preventDefault();
-    if (!shown.length) return;
-    const i = shown.findIndex((t) => t.id === tab);
-    const next = shown[(i + d + shown.length) % shown.length];
+    if (!order.length) return;
+    const i = order.findIndex((t) => t.id === tab);
+    const next = order[(i + d + order.length) % order.length];
     setTab(next.id);
     document.getElementById("set-tab-" + next.id)?.focus();
   };
@@ -394,7 +397,7 @@ export function SettingsDialog(p: Props) {
               <Check checked={mailDark} onChange={(on) => { setMailDarkState(on); setMailDark(on); }}>
                 Ciemne tło treści maili w ciemnym motywie <span className="hint">(w każdej wiadomości można przełączyć na oryginalne kolory)</span>
               </Check>
-              <p className="hint">Rozmiar tekstu wiadomości zmienisz przyciskami A− / A+ nad treścią maila.</p>
+              <p className="hint">Rozmiar tekstu wiadomości zmienisz w otwartej wiadomości: „⋯” → „Widok i tekst”.</p>
             </Card>
             <Card title="Wysyłanie">
               <Row id="undo-pick" label="Cofnięcie wysyłki (czas na rozmyślenie)">
@@ -541,8 +544,8 @@ export function SettingsDialog(p: Props) {
         {tab === "log" && <Card><LogView /></Card>}
     </>
   );
+  const visible = GROUPS.map((g) => ({ ...g, tabs: g.tabs.filter(([id]) => order.some((t) => t.id === id)) })).filter((g) => g.tabs.length > 0);
   if (p.phone) {
-    const visible = PHONE_GROUPS.map((g) => ({ ...g, tabs: g.tabs.filter(([id]) => shown.some((t) => t.id === id)) })).filter((g) => g.tabs.length > 0);
     return (
       <div className="modal-back settings-back phone-page" role="dialog" aria-modal="true" aria-label="Ustawienia">
         <div className="modal settings-modal set-phone">
@@ -553,6 +556,11 @@ export function SettingsDialog(p: Props) {
                 <button className="set-round" onClick={p.onCheckUpdate} aria-label="Sprawdź aktualizacje">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" /></svg>
                 </button>
+                {!IS_ANDROID && (
+                  <button className="set-round" onClick={p.onClose} title="Zamknij (Esc)" aria-label="Zamknij ustawienia">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
+                  </button>
+                )}
               </header>
               <div className="set-menu">
                 <input className="set-search" type="search" placeholder="Szukaj w ustawieniach…" aria-label="Szukaj w ustawieniach"
@@ -598,6 +606,9 @@ export function SettingsDialog(p: Props) {
       <div className="modal settings-modal">
         <header className="set-head">
           <h3>Ustawienia</h3>
+          <button className="set-round" onClick={p.onCheckUpdate} title="Sprawdź aktualizacje" aria-label="Sprawdź aktualizacje">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6" /></svg>
+          </button>
           <button className="set-close" onClick={p.onClose} title="Zamknij (Esc)" aria-label="Zamknij ustawienia">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" /></svg>
           </button>
@@ -607,17 +618,27 @@ export function SettingsDialog(p: Props) {
             <input className="set-search" type="search" placeholder="Szukaj w ustawieniach…" aria-label="Szukaj w ustawieniach"
               value={q} onChange={(e) => setQ(e.target.value)}
               onKeyDown={(e) => {
+                // Esc w pustej wyszukiwarce zamyka ustawienia, jak wszędzie indziej.
+                if (e.key === "Escape" && !q) return;
                 e.stopPropagation();
-                if (e.key === "Enter" && shown.length) { setTab(shown[0].id); }
+                if (e.key === "Enter" && order.length) { setTab(order[0].id); }
                 if (e.key === "Escape" && q) { e.preventDefault(); e.nativeEvent.preventDefault(); setQ(""); }
               }} />
-            {shown.length === 0 && <p className="hint set-none">Nic nie znaleziono.</p>}
-            {shown.map((t) => (
-              <button key={t.id} id={"set-tab-" + t.id} role="tab" aria-selected={t.id === tab} tabIndex={t.id === tab ? 0 : -1}
-                className={"set-tab" + (t.id === tab ? " active" : "")} title={t.label} onClick={() => setTab(t.id)}>
-                <TabIcon d={t.icon} />
-                <span>{t.label}</span>
-              </button>
+            {order.length === 0 && <p className="hint set-none">Nic nie znaleziono.</p>}
+            {visible.map((g) => (
+              <div className="set-group" key={g.title} role="presentation">
+                <h4 role="presentation">{g.title}</h4>
+                {g.tabs.map(([id]) => {
+                  const t = TABS.find((x) => x.id === id) ?? TABS[0];
+                  return (
+                    <button key={id} id={"set-tab-" + id} role="tab" aria-selected={id === tab} tabIndex={id === tab ? 0 : -1}
+                      className={"set-tab" + (id === tab ? " active" : "")} title={t.label} onClick={() => setTab(id)}>
+                      <TabIcon d={t.icon} />
+                      <span>{t.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             ))}
           </nav>
           <div className="settings-body" role="tabpanel" aria-labelledby={"set-tab-" + tab} key={tab}>
