@@ -1162,12 +1162,12 @@ export default function App() {
             <ImapListPane imap={imap} role={imapRole} openUid={imapUid} selected={imapSel} disp={displayTick}
               onRowClick={h.rowClick} onSelectAll={h.selectAll} onClear={h.clearSel} onBulk={h.bulk} rowMenu={h.rowMenu}
               menuButton={phone ? null : menuBtn} rowActs={h.rowActs} rowSwipe={h.rowSwipe} rowDrag={h.rowDrag}
-              onPullRefresh={h.refresh} saveSearch={saveSearchBtn} />
+              onPullRefresh={h.refresh} saveSearch={saveSearchBtn} notice={restore && layout === "narrow" ? restoreNote : null} />
             <div className="handle" onPointerDown={mid.onPointerDown} role="separator" aria-orientation="vertical" />
             {compose ? <main className="reader" aria-label="Nowa wiadomość">{composeNode}</main> : (
               <ImapReader account={imapAccount} folder={imap.folder} role={imapRole} uid={imapUid} disp={displayTick}
                 keys={imapSel.size === 0} pending={imapPending} onPendingDone={h.pendingDone}
-                notice={restore ? restoreNote : null}
+                notice={restore && layout !== "narrow" ? restoreNote : null}
                 onBack={layout === "narrow" ? h.back : undefined} thread={thread} onOpenUid={h.openUid}
                 onCompose={h.composeFrom} onQuickReply={h.quickReply} onMail={h.mailTo} onSearchFrom={h.searchFrom}
                 onSender={h.sender} onSenderSpam={h.senderSpam} onCalendar={h.calendar} onEditDraft={h.editDraft}

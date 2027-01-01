@@ -295,7 +295,7 @@ const ImapRowItem = memo(function ImapRowItem({ r, unread, active, picked, head,
   );
 });
 
-export const ImapListPane = memo(function ImapListPane({ imap, role, openUid, selected, disp, onRowClick, onSelectAll, onClear, onBulk, rowMenu, menuButton, rowActs, rowSwipe, rowDrag, onPullRefresh, saveSearch }: {
+export const ImapListPane = memo(function ImapListPane({ imap, role, openUid, selected, disp, onRowClick, onSelectAll, onClear, onBulk, rowMenu, menuButton, rowActs, rowSwipe, rowDrag, onPullRefresh, saveSearch, notice }: {
   imap: ImapView; role: string; openUid: number | null; selected: Set<number>;
   /** Zmienia się po zmianie sposobu pokazywania tekstu (tryb biurowy). */
   disp: number;
@@ -311,6 +311,8 @@ export const ImapListPane = memo(function ImapListPane({ imap, role, openUid, se
   onPullRefresh: () => void;
   /** Przycisk „Zapisz wyszukiwanie” (gdy trwa wyszukiwanie). */
   saveSearch?: React.ReactNode;
+  /** Informacja nad listą (wąskie okno i telefon, gdzie nie widać obok wiadomości). */
+  notice?: React.ReactNode;
 }) {
   const cm = useContextMenu();
   const label = imap.unreadView ? "Nieprzeczytane" : imap.term ? `Wyniki: „${imap.term}”` : (folderDisplay(imap.folders)[imap.folder]?.label ?? "");
@@ -342,6 +344,7 @@ export const ImapListPane = memo(function ImapListPane({ imap, role, openUid, se
           ]);
         }}><ActIcon n="more" /></button>
       </header>
+      {notice}
       {imap.err && <p className="error pad" role="alert">{imap.err}</p>}
       {imap.offline && (
         <p className="offline-note" role="status">
