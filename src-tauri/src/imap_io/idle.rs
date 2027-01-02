@@ -181,15 +181,16 @@ pub(super) fn bg_seen_total(account: &str, total: u32) -> Option<u32> {
     bg_totals().lock().ok().and_then(|mut t| t.insert(account.to_string(), total))
 }
 
-/// Nieprzeczytane z pierwszej strony skrzynki odbiorczej.
-pub async fn bg_unread(account: &str) -> Result<Vec<Row>, String> {
+/// Pierwsza strona skrzynki odbiorczej i – gdy `count` – liczba wszystkich nieprzeczytanych.
+pub async fn bg_inbox(account: &str, count: bool) -> Result<(Vec<Row>, Option<u32>), String> {
+    let mut unseen = None;
     let page = {
         let reused = match bg_take(account) {
             Some(mut c) => list_inner(&mut c.conn, &c.inbox, 0).await.ok().map(|p| (c, p)),
             None => None,
         };
         // Zapamiętane połączenie mogło paść w międzyczasie – wtedy jedno nowe.
-        let (c, page) = match reused {
+        let (mut c, page) = match reused {
             Some(x) => x,
             None => {
                 let mut c = bg_connect(account).await?;
@@ -197,11 +198,20 @@ pub async fn bg_unread(account: &str) -> Result<Vec<Row>, String> {
                 (c, page)
             }
         };
+        if count {
+            unseen = unseen_count(&mut c.conn).await;
+        }
         bg_put(account, c);
         page
     };
     bg_seen_total(account, page.total);
-    Ok(page.rows.into_iter().filter(|r| r.unread).collect())
+    Ok((page.rows, unseen))
+}
+
+/// Liczba nieprzeczytanych w otwartym folderze. `None`, gdy serwer nie odpowiedział (widżet zachowuje poprzednią).
+pub(super) async fn unseen_count(conn: &mut Conn) -> Option<u32> {
+    let r = conn.ok("UID SEARCH UNSEEN UNDELETED").await.ok()?;
+    Some(r.untagged.iter().filter_map(|u| u.head.strip_prefix("* SEARCH")).map(|t| t.split_whitespace().filter(|x| x.parse::<u32>().is_ok()).count() as u32).sum())
 }
 
 /// Czeka na zgłoszenie nowej poczty (IDLE). `Ok(true)` = coś przyszło, `Ok(false)` = minął czas albo przyszedł `stop`.

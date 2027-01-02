@@ -522,7 +522,12 @@ pub async fn bg_configure(app: AppHandle, mode: String, notify: bool, content: b
         let dir = tauri::async_runtime::spawn_blocking(move || crate::android::bg_configure(&mode, notify, content, &data, &conf))
             .await
             .map_err(|e| e.to_string())??;
-        crate::bgcheck::set_app_dir(dir.into(), on);
+        let dir = std::path::PathBuf::from(dir);
+        if !content {
+            let _ = crate::widget::hide(&dir);
+        }
+        crate::bgcheck::set_app_dir(dir, on, content);
+        crate::widget::redraw().await;
     }
     #[cfg(not(target_os = "android"))]
     let _ = (app, notify, content);

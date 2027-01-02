@@ -21,6 +21,7 @@ import { clientRect, listText } from "./display";
 import { senderName } from "./people";
 import { logEvent } from "./eventLog";
 import { emailOf } from "./mailView";
+import { widgetState } from "./widget";
 import { accHue, accLabel, ALL, merge, nextPart, toShared, type Part } from "./unified";
 
 const FOLDER_ICON = Object.fromEntries(FOLDERS.map((f) => [f.id, f])) as Record<string, (typeof FOLDERS)[number]>;
@@ -173,6 +174,7 @@ export function useImapView(account: string | null, accs: string[]) {
     setRows(order(ALL, ALL, m.rows));
     setNext(m.more ? 1 : null);
     setCounts(sharedCounts());
+    for (const p of parts.current) if (p.folder && !p.err) widgetState(p.account, p.counts[p.folder] ?? 0, p.rows);
     setOffline(parts.current.length > 0 && parts.current.every((p) => p.offline));
     const bad = parts.current.filter((p) => p.err);
     setErr(bad.length > 0 ? bad.map((p) => `${p.account}: ${p.err}`).join(" · ") : null);
@@ -278,7 +280,9 @@ export function useImapView(account: string | null, accs: string[]) {
   useEffect(() => {
     if (!account || !folder || term || unreadView || loading || err) return;
     if (!shared) seen.set(seenKey(account, folder), { rows: rows.slice(0, 100), next });
-    if (folder !== inbox || shared) return;
+    if (shared) { for (const p of parts.current) if (p.folder && !p.err) widgetState(p.account, p.counts[p.folder] ?? 0, p.rows); return; }
+    if (folder !== inbox) return;
+    widgetState(account, counts[folder] ?? 0, rows);
     const t = window.setTimeout(() => {
       const newest = [...rows].sort((a, b) => b.dateMs - a.dateMs).slice(0, 25);
       void api.startCachePut("i:" + account, { folders, folder, rows: newest, next: null, counts } satisfies StartView).catch(() => undefined);

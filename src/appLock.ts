@@ -32,12 +32,16 @@ export function idleExpired(lastActivityMs: number, nowMs: number, minutes: numb
 
 let locked = false;
 let enabled = false;
+let known = false;
 const subs = new Set<() => void>();
 const emit = () => subs.forEach((f) => f());
 
 export const appLock = {
   isLocked: () => locked,
   isEnabled: () => enabled,
+  /** Czy wiadomo już, że blokady nie ma albo jest założona (zaraz po starcie jeszcze nie). */
+  isKnown: () => known,
+  setKnown() { known = true; emit(); },
   /** Wywoływane po sprawdzeniu, czy kod jest ustawiony (przy starcie i po zmianie w ustawieniach). */
   setEnabled(on: boolean) { enabled = on; if (!on) locked = false; emit(); },
   /** Blokuje wszystkie okna (poczta i kalendarz) – stan trzyma backend. */
@@ -53,9 +57,9 @@ export const appLock = {
 let version = 0;
 appLock.subscribe(() => { version += 1; });
 
-export function useAppLock(): { locked: boolean; enabled: boolean } {
+export function useAppLock(): { locked: boolean; enabled: boolean; known: boolean } {
   useSyncExternalStore(appLock.subscribe, () => version);
-  return { locked, enabled };
+  return { locked, enabled, known };
 }
 
 /** Uruchamiane raz w każdym oknie: wczytuje stan blokady i słucha jego zmian z innych okien. */
@@ -65,7 +69,7 @@ export function bindAppLock(lockOnStart: boolean) {
     if (!on) return;
     if (lockOnStart) appLock.lock();
     else if (await api.lockState()) { locked = true; emit(); }
-  }).catch(() => undefined);
+  }).catch(() => undefined).finally(() => appLock.setKnown());
   void listen<boolean>("app-lock", (e) => {
     if (e.payload) { if (!locked) { enabled = true; locked = true; emit(); } }
     else appLock.unlock();

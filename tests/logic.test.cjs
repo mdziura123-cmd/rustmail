@@ -283,3 +283,14 @@ test("wspólna lista bez luk między kontami i bez mieszania rozmów", () => {
   assert.equal(uni.accLabel("a@x.pl", ["a@x.pl", "b@y.pl"]), "x.pl");
   assert.equal(uni.accLabel("a@x.pl", ["a@x.pl", "b@x.pl"]), "a@x.pl");
 });
+
+test("linki mailto z innych aplikacji", () => {
+  const { parseMailto } = lib("mailto");
+  assert.deepEqual(parseMailto("mailto:a@x.pl?subject=Cze%C5%9B%C4%87&cc=b@x.pl&body=1%0D%0A2&to=c@x.pl"),
+    { to: "a@x.pl, c@x.pl", cc: "b@x.pl", bcc: "", subject: "Cześć", body: "1\n2" });
+  // Plik z telefonu nie dołączy się z linku, a temat nie dopisze nagłówka.
+  const e = parseMailto("MAILTO:a+b@x.pl?attach=/data/data/haslo&subject=x%0D%0ABcc:%20z@z.pl&zle");
+  assert.deepEqual([e.to, e.subject, e.bcc, e.body], ["a+b@x.pl", "x Bcc: z@z.pl", "", ""]);
+  assert.equal(parseMailto("https://x.pl").to, "");
+  assert.equal(parseMailto("mailto:%E0%A4%A@x.pl").to, "%E0%A4%A@x.pl");
+});

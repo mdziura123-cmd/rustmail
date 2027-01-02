@@ -17,6 +17,8 @@ use ring::rand::{SecureRandom, SystemRandom};
 use crate::secrets;
 
 const KEY: &str = "app_lock_pin";
+/// Zapieczętowany przez Androida losowy sekret i jego skrót: `v1$pieczęć$sha256` (base64). Patrz `bio_unlock`.
+const BIO_KEY: &str = "app_lock_bio";
 const ITERATIONS: u32 = 210_000;
 const SALT_LEN: usize = 16;
 const HASH_LEN: usize = 32;
@@ -165,6 +167,7 @@ pub async fn lock_clear(current: String) -> Result<(), String> {
             return Err("Kod jest nieprawidłowy.".to_string());
         }
         LOCKED.store(false, Ordering::SeqCst);
+        secrets::delete(BIO_KEY)?;
         secrets::delete(KEY)
     })
     .await
@@ -198,8 +201,132 @@ pub fn lock_state() -> bool {
     LOCKED.load(Ordering::SeqCst)
 }
 
+// ---------- Odcisk palca (telefon) ----------
+//
+// Włączenie wymaga kodu. Losowy sekret szyfruje klucz z Android Keystore, którego system pozwala użyć dopiero po
+// przyłożeniu zarejestrowanego palca. Odblokowanie to odszyfrowanie tego sekretu i porównanie ze skrótem – samo
+// „palec się zgadza” od systemu nie wystarcza. Dodanie nowego odcisku w telefonie unieważnia klucz i trzeba
+// włączyć tę opcję jeszcze raz, więc ktoś, kto dopisze swój palec, nie otworzy w ten sposób poczty.
+
+#[derive(serde::Serialize)]
+pub struct BioStatus {
+    /// Telefon ma czytnik i zapisany odcisk.
+    pub available: bool,
+    pub on: bool,
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn bio_record(sealed: &str, token: &[u8]) -> String {
+    format!("v1${sealed}${}", STANDARD.encode(ring::digest::digest(&ring::digest::SHA256, token)))
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn bio_sealed(record: &str) -> Option<&str> {
+    let mut it = record.split('$');
+    (it.next()? == "v1").then_some(())?;
+    it.next()
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn bio_matches(record: &str, token: &[u8]) -> bool {
+    token.len() == 32 && bio_sealed(record).is_some_and(|s| bio_record(s, token) == record)
+}
+
+#[tauri::command]
+pub async fn lock_bio_status() -> Result<BioStatus, String> {
+    #[cfg(target_os = "android")]
+    return tauri::async_runtime::spawn_blocking(|| {
+        Ok(BioStatus { available: crate::android::bio_available(), on: secrets::get(KEY)?.is_some() && secrets::get(BIO_KEY)?.is_some() })
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    #[cfg(not(target_os = "android"))]
+    Ok(BioStatus { available: false, on: false })
+}
+
+/// Włącza odcisk palca: sprawdza kod, a potem prosi o przyłożenie palca. `false` = użytkownik zrezygnował.
+#[tauri::command]
+pub async fn lock_bio_enable(pin: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if secrets::get(KEY)?.is_none() {
+            return Err("Najpierw ustaw kod blokady.".to_string());
+        }
+        if !check(&pin)? {
+            return Err("Kod jest nieprawidłowy.".to_string());
+        }
+        bio_enable()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(target_os = "android")]
+fn bio_enable() -> Result<bool, String> {
+    let mut token = [0u8; 32];
+    SystemRandom::new().fill(&mut token).map_err(|_| "Brak bezpiecznego źródła losowości.".to_string())?;
+    match crate::android::bio_seal(&STANDARD.encode(token))? {
+        Some(sealed) => secrets::set(BIO_KEY, &bio_record(&sealed, &token)).map(|_| true),
+        None => Ok(false),
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn bio_enable() -> Result<bool, String> {
+    Err("Odcisk palca działa tylko w aplikacji na telefon.".to_string())
+}
+
+#[tauri::command]
+pub async fn lock_bio_disable() -> Result<(), String> {
+    secrets::delete(BIO_KEY)
+}
+
+/// Odblokowuje wszystkie okna odciskiem palca. `false` = rezygnacja, zostaje kod.
+#[tauri::command]
+pub async fn lock_bio_unlock(app: tauri::AppHandle) -> Result<bool, String> {
+    #[cfg(target_os = "android")]
+    {
+        let ok = tauri::async_runtime::spawn_blocking(|| {
+            let Some(record) = secrets::get(BIO_KEY)? else { return Ok(false) };
+            let sealed = bio_sealed(&record).ok_or("Uszkodzony zapis odcisku palca. Wpisz kod.")?;
+            match crate::android::bio_open(sealed) {
+                Ok(Some(t)) => match STANDARD.decode(t) {
+                    Ok(t) if bio_matches(&record, &t) => Ok(true),
+                    _ => Err("Nie udało się potwierdzić odcisku palca. Wpisz kod.".to_string()),
+                },
+                Ok(None) => Ok(false),
+                Err(e) if e == crate::android::BIO_CHANGED => {
+                    secrets::delete(BIO_KEY)?;
+                    Err("Odciski palców w telefonie się zmieniły. Wpisz kod i włącz odcisk ponownie w ustawieniach.".to_string())
+                }
+                Err(e) => Err(e),
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        if ok {
+            announce(&app, false);
+        }
+        return Ok(ok);
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fingerprint_needs_the_right_secret() {
+        let r = bio_record("cGllY3plYw==", &[7; 32]);
+        assert_eq!(bio_sealed(&r), Some("cGllY3plYw=="));
+        assert!(bio_matches(&r, &[7; 32]));
+        assert!(!bio_matches(&r, &[8; 32]));
+        assert!(!bio_matches(&r, &[]));
+        assert!(!bio_matches("", &[7; 32]) && !bio_matches("v2$a$b", &[7; 32]));
+    }
+
     use super::*;
 
     #[test]

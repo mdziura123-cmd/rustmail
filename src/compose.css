@@ -377,3 +377,9 @@ kbd { padding: 1px 6px; border: 1px solid var(--line); border-radius: 5px; backg
 .sig-field { display: grid; gap: 3px; font-size: var(--fs-sm); color: var(--muted); }
 .sig-field input { padding: 6px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2); color: var(--ink); font: inherit; font-size: var(--fs-md); }
 .sig-preview { margin: 0; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 8px; background: var(--panel-2); font: inherit; white-space: pre-wrap; color: var(--ink); }
+
+/* Odblokowanie odciskiem palca (telefon). */
+.finger-icon { width: 20px; height: 20px; margin-right: 8px; vertical-align: -5px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
+.lock-bio { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 10px 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: 12px; }
+.lock-bio > span { flex: 1 1 220px; }
+.lock-bio > .hint { flex-basis: 100%; margin: 0; }

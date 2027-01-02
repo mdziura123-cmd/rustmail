@@ -4,7 +4,7 @@ import { protectEmoji } from "./emoji";
 const keepEmoji = (s: string | null | undefined) => stripEmoji(protectEmoji(s ?? ""));
 import type { Place, WeatherData } from "./weather";
 import type {
-  AppInfo, BgMode, CacheStatus, CalEvent, FlushResult, GmailNotice, ImapAccount, ImapActOut, ImapFolder, ImapMsg, ImapPage, ImapRow, TalkItem,
+  AppInfo, BgMode, CacheStatus, CalEvent, FlushResult, GmailNotice, ImapAccount, ImapActOut, ImapFolder, ImapMsg, ImapPage, ImapRow, SharedIn, TalkItem,
   ImapStart, MailPreset, MailServers, MailSource, NotifyStatus, OutboxItem, OutgoingMessage, PgpImport, PgpKey, PgpOpened,
   PgpRecipients, PgpStatus, SavedFile, SchedItem, SenderLists, SpamConfig, SpamLogEntry, SpamScanOutcome, SpamStatus, TrainItem,
   UpdateInfo, UpdateState,
@@ -216,6 +216,14 @@ export const api = {
   lockSet: (current: string | null, pin: string) => invoke<void>("lock_set", { current, pin }),
   lockClear: (current: string) => invoke<void>("lock_clear", { current }),
   lockVerify: (pin: string) => invoke<boolean>("lock_verify", { pin }),
+  lockBioStatus: () => invoke<{ available: boolean; on: boolean }>("lock_bio_status"),
+  lockBioEnable: (pin: string) => invoke<boolean>("lock_bio_enable", { pin }),
+  lockBioDisable: () => invoke<void>("lock_bio_disable"),
+  lockBioUnlock: () => invoke<boolean>("lock_bio_unlock"),
+  widgetSync: (account: string, unseen: number, rows: { from: string; subject: string; dateMs: number; unread: boolean }[]) =>
+    invoke<boolean>("widget_sync", { account, unseen, rows }),
+  sharePending: () => invoke<boolean>("share_pending"),
+  shareTake: () => invoke<SharedIn | null>("share_take"),
   lockEngage: () => invoke<boolean>("lock_engage"),
   imapSenderSpam: (account: string, email: string, apply: boolean) =>
     invoke<{ found: number; moved: number; more: boolean }>("imap_sender_spam", { account, email, apply }),

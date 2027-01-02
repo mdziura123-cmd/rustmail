@@ -158,5 +158,8 @@ pub fn imap_logout(store: State<'_, Store>, account: String) -> Result<(), Strin
     let _ = store.mail_purge(&account);
     ram().lock().map(|mut r| r.retain(|m| m.account != account)).ok();
     validities().lock().map(|mut v| v.retain(|(a, _), _| *a != account)).ok();
+    if let Some((dir, _)) = crate::bgcheck::app_dir_content() {
+        let _ = crate::widget::forget(&dir, &account);
+    }
     Ok(())
 }

@@ -10,6 +10,9 @@ mod sni;
 #[cfg(target_os = "android")]
 mod android;
 mod weather;
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+mod widget;
+mod share;
 mod backup;
 mod calendar;
 mod calwin;
@@ -294,6 +297,13 @@ pub fn run() {
             lock::lock_verify,
             lock::lock_engage,
             lock::lock_state,
+            lock::lock_bio_status,
+            lock::lock_bio_enable,
+            lock::lock_bio_disable,
+            lock::lock_bio_unlock,
+            widget::widget_sync,
+            share::share_pending,
+            share::share_take,
             calendar::cal_range,
             calendar::cal_save,
             calendar::cal_delete,

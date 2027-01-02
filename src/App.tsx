@@ -36,6 +36,7 @@ import { repeat } from "./repeat";
 import { onAndroidBack } from "./androidBack";
 import { syncReminders } from "./androidReminders";
 import type { BgMode } from "./types";
+import { parseMailto } from "./mailto";
 import type { CalPrefill } from "./Calendar";
 import { parseCalPrefill } from "./calPrefill";
 import { later, loadLater } from "./later";
@@ -218,7 +219,7 @@ export default function App() {
   const [activeOnly, setActiveOnly] = useState(() => load(LS.active, "1") === "1");
   const [notifyContent, setNotifyContent] = useState(() => load(LS.content, "1") === "1");
   // Blokada kodem: przy uruchomieniu (jeśli kod ustawiono) i po bezczynności.
-  const { locked, enabled: lockOn } = useAppLock();
+  const { locked, enabled: lockOn, known: lockKnown } = useAppLock();
   // Telefon: praca w tle (osobny proces). Przy włączonym kodzie PIN powiadomienia z tła nie pokazują nadawcy i tematu.
   const [bgMode, setBgMode] = useState<BgMode>(() => { const v = load(LS.bgMode, "instant"); return v === "periodic" || v === "hourly" || v === "off" ? v : "instant"; });
   useEffect(() => {
@@ -340,6 +341,45 @@ export default function App() {
     composeKey.current += 1;
     setCompose({ key: composeKey.current, init, from: from ?? homeView });
   };
+
+  // Telefon: pliki lub tekst z innej aplikacji („Udostępnij”) otwierają nową wiadomość. Czekają, gdy aplikacja jest
+  // zablokowana albo otwarta jest inna wiadomość.
+  const takingShare = useRef(false);
+  const shareTold = useRef(false);
+  const lookForShared = async () => {
+    if (!IS_ANDROID || !homeAcc || !lockKnown || locked || takingShare.current || document.visibilityState === "hidden") return;
+    takingShare.current = true;
+    try {
+      if (!(await api.sharePending())) { shareTold.current = false; return; }
+      if (compose) {
+        if (!shareTold.current) showToast("Udostępnione pliki czekają: wyślij albo zamknij otwartą wiadomość.");
+        shareTold.current = true;
+        return;
+      }
+      const s = await api.shareTake();
+      if (!s) return;
+      const m = parseMailto(s.mailto);
+      const text = [m.body, s.text].filter(Boolean).join("\n\n");
+      const base = buildNew(sigFor(homeView));
+      goMail();
+      startCompose({
+        ...base, to: [m.to, s.to].filter(Boolean).join(", "), cc: m.cc, bcc: m.bcc, subject: m.subject || s.subject,
+        html: text ? `<p>${escapeHtml(text).replace(/\r?\n/g, "<br>")}</p>${base.html}` : base.html,
+        atts: s.files, note: s.error || undefined,
+      });
+    } catch (e) { showToast("Nie udało się odebrać udostępnionych plików: " + errText(e)); }
+    finally { takingShare.current = false; }
+  };
+  const lookRef = useRef(lookForShared);
+  lookRef.current = lookForShared;
+  useEffect(() => { void lookRef.current(); }, [homeAcc, lockKnown, locked, compose === null]);
+  useEffect(() => {
+    if (!IS_ANDROID) return;
+    const look = () => void lookRef.current();
+    document.addEventListener("visibilitychange", look);
+    window.addEventListener("focus", look);
+    return () => { document.removeEventListener("visibilitychange", look); window.removeEventListener("focus", look); };
+  }, []);
 
   // Kliknięcie w powiadomienie: pokazujemy skrzynkę (i wiadomość, jeśli wiadomo która).
   const openMailRef = useRef<(target: string) => void>(() => {});

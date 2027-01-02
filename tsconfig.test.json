@@ -17,6 +17,7 @@
     "src/ics.ts",
     "src/threads.ts",
     "src/unified.ts",
+    "src/mailto.ts",
     "src/shortcuts.ts",
     "src/replyLogic.ts",
     "src/searchQuery.ts",

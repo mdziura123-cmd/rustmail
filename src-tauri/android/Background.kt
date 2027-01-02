@@ -152,15 +152,18 @@ object Notices {
 /** Jedno sprawdzenie poczty z powiadomieniami. */
 object MailCheck {
     @Synchronized
-    fun run(ctx: Context, news: Boolean = false) {
+    fun run(ctx: Context, news: Boolean = false, widget: Boolean = false) {
         val files = BgFiles(ctx)
-        if (files.mode() == "off" || files.visible()) return
+        // Widżet dodany na ekran: jedno sprawdzenie także przy wyłączonej pracy w tle, wtedy bez powiadomień.
+        if ((files.mode() == "off" && !widget) || files.visible()) return
         val wake = ctx.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "rustmail:check")
         wake.acquire(120_000)
         try {
             // Seria wiadomości ma dać jedno powiadomienie (telefon nie zaśnie, bo trzyma go blokada wyżej).
             if (news) Thread.sleep(1500)
-            val out = JSONObject(Bg.check(files.config().toString()))
+            val config = files.config()
+            if (files.mode() == "off") config.put("notify", false)
+            val out = JSONObject(Bg.check(config.toString()))
             val notes = out.optJSONArray("notes") ?: JSONArray()
             for (i in 0 until notes.length()) {
                 val n = notes.getJSONObject(i)
@@ -168,6 +171,7 @@ object MailCheck {
             }
             val err = if (out.isNull("error")) "" else out.optString("error")
             files.mark(err)
+            Widgets.refresh(ctx)
         } catch (e: Throwable) {
             files.mark(e.message ?: "Błąd")
         } finally {
@@ -179,6 +183,7 @@ object MailCheck {
 /** Uruchamianie i zatrzymywanie pracy w tle zgodnie z ustawieniami. */
 object Bgs {
     private const val JOB = 4101
+    const val ONCE = 4102
 
     fun unrestricted(ctx: Context): Boolean =
         ctx.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(ctx.packageName) ?: false
@@ -209,6 +214,15 @@ object Bgs {
         if (mode == "instant") startService(ctx) else ctx.stopService(svc)
     }
 
+    /** Jedno sprawdzenie, gdy tylko będzie sieć (pierwsze dane dla widżetu). */
+    fun once(ctx: Context) {
+        ctx.getSystemService(JobScheduler::class.java)?.schedule(
+            JobInfo.Builder(ONCE, ComponentName(ctx, MailJob::class.java))
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .build()
+        )
+    }
+
     private fun period(mode: String): Long = if (mode == "hourly") 60 * 60_000L else 15 * 60_000L
 
     /** Android nie zawsze pozwala uruchomić usługę z tła (np. przy włączonym oszczędzaniu baterii). */
@@ -226,6 +240,18 @@ class MailJob : JobService() {
         Thread {
             val ctx = applicationContext
             val files = BgFiles(ctx)
+            if (params.jobId == Bgs.ONCE) {
+                MailCheck.run(ctx, widget = true)
+                if (!MailService.running) {
+                    try {
+                        Bg.close()
+                    } catch (e: Throwable) {
+                        // połączenie zamknie serwer
+                    }
+                }
+                jobFinished(params, false)
+                return@Thread
+            }
             val hour = files.sinceLast() > 45 * 60_000L
             val saving = Bgs.saving(ctx)
             val live = MailService.running && !saving

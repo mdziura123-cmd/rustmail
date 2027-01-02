@@ -53,6 +53,11 @@ class JsonArgs {
 }
 
 @InvokeArg
+class DataArgs {
+    var data: String = ""
+}
+
+@InvokeArg
 class WhatArgs {
     var what: String = ""
 }
@@ -81,6 +86,7 @@ class RustMailPlugin(private val activity: Activity) : Plugin(activity) {
 
     override fun load(webView: WebView) {
         super.load(webView)
+        Share.receive(activity.intent)
         activity.runOnUiThread {
             // Kolor z ostatniego uruchomienia zamiast białego błysku, zanim wczyta się strona.
             BgFiles(activity).read("color")?.trim()?.toIntOrNull()?.let {
@@ -108,6 +114,53 @@ class RustMailPlugin(private val activity: Activity) : Plugin(activity) {
             }
         }
     }
+
+    /** Udostępnienie z innej aplikacji, gdy RustMail już działa. */
+    override fun onNewIntent(intent: Intent) = Share.receive(intent)
+
+    @Command
+    fun sharePending(invoke: Invoke) {
+        val r = JSObject()
+        r.put("value", Share.pending())
+        invoke.resolve(r)
+    }
+
+    @Command
+    fun shareTake(invoke: Invoke) {
+        Thread { invoke.resolve(Share.take(activity)) }.start()
+    }
+
+    @Command
+    fun widgetRefresh(invoke: Invoke) {
+        Widgets.refresh(activity)
+        invoke.resolve()
+    }
+
+    @Command
+    fun bioAvailable(invoke: Invoke) {
+        val r = JSObject()
+        r.put("value", Bio.available(activity))
+        invoke.resolve(r)
+    }
+
+    /** Odpowiada tylko raz, nawet gdy system zgłosi i rezygnację, i zamknięcie okna. */
+    private fun once(invoke: Invoke): (String?, String?) -> Unit {
+        val sent = java.util.concurrent.atomic.AtomicBoolean(false)
+        return { data, why ->
+            if (sent.compareAndSet(false, true)) {
+                val r = JSObject()
+                if (data != null) r.put("data", data)
+                if (why != null) r.put("why", why)
+                invoke.resolve(r)
+            }
+        }
+    }
+
+    @Command
+    fun bioSeal(invoke: Invoke) = Bio.seal(activity, invoke.parseArgs(DataArgs::class.java).data, once(invoke))
+
+    @Command
+    fun bioOpen(invoke: Invoke) = Bio.open(activity, invoke.parseArgs(DataArgs::class.java).data, once(invoke))
 
     /**
      * Android rysuje aplikację także pod paskiem stanu i nawigacji. Odsuwamy od nich całą zawartość

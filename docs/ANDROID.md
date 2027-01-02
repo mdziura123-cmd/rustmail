@@ -29,6 +29,15 @@ starszej wersji na nowszą.
 - Aktualizacje sprawdza się ręcznie: ikona w Ustawieniach albo na dole panelu folderów (automat jest domyślnie wyłączony).
 - Motyw „Oszczędny” (czysta czerń, bez animacji) zmniejsza pobór energii na ekranach OLED/AMOLED.
 - Załączniki i eksporty trafiają do folderu **Download/RustMail**.
+- Udostępnianie do RustMail: zdjęcie, plik albo tekst z innej aplikacji otwiera nową wiadomość (do 20 plików, razem
+  20 MB); linki `mailto:` też. Przyjmowane są wyłącznie adresy `content://` innych aplikacji, więc nikt nie wskaże
+  prywatnych plików RustMail, a pole `attach` w linku jest pomijane. Przy blokadzie wiadomość otwiera się po odblokowaniu.
+- Odblokowanie odciskiem palca (Ustawienia → Bezpieczeństwo, Android 11+, mocna biometria): włączenie wymaga kodu,
+  a kod zostaje jako zapas. Losowy sekret szyfruje klucz z Android Keystore, który działa tylko po przyłożeniu palca;
+  nowy odcisk dodany w telefonie unieważnia klucz i trzeba włączyć tę opcję ponownie.
+- Widżet na ekran główny: liczba nieprzeczytanych i ostatnie wiadomości ze wszystkich kont. Przy ustawionej blokadzie
+  albo ukrytej treści powiadomień pokazuje samą liczbę. Odświeża się razem ze sprawdzaniem poczty w tle, bez własnych
+  pobudek; przy wyłączonej pracy w tle – po otwarciu aplikacji.
 - Praca w tle (Ustawienia → Powiadomienia): „od razu” (stałe połączenie IMAP IDLE, stałe ciche powiadomienie),
   „co ok. 15 minut”, „co ok. godzinę” albo wyłączona. Działa w osobnym procesie `:bg` bez okna i tylko odczytuje pocztę – filtr spamu,
   reguły, autoodpowiedź i zaplanowana wysyłka wykonują się po otwarciu aplikacji.

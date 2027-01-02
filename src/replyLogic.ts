@@ -16,6 +16,8 @@ export interface ComposeInit {
   note?: string;
   /** Wysłać od razu po otwarciu okna (szybka odpowiedź) – z odliczaniem „Cofnij”, jeśli jest włączone. */
   autoSend?: boolean;
+  /** Załączniki dołączone od razu (pliki udostępnione z innej aplikacji). */
+  atts?: { name: string; mime: string; dataBase64: string; size: number }[];
 }
 
 export function escapeHtml(s: string): string {

@@ -96,6 +96,57 @@ pub fn unmetered() -> bool {
     call::<Flag>("unmetered", serde_json::json!({})).is_ok_and(|f| f.value)
 }
 
+/// Rysuje widżet na ekranie głównym od nowa (z pliku `widget.json`).
+pub fn widget_refresh() {
+    let _ = call::<serde_json::Value>("widgetRefresh", serde_json::json!({}));
+}
+
+pub fn share_pending() -> Result<bool, String> {
+    call::<Flag>("sharePending", serde_json::json!({})).map(|f| f.value)
+}
+
+pub fn share_take() -> Result<crate::share::Raw, String> {
+    call("shareTake", serde_json::json!({}))
+}
+
+pub fn bio_available() -> bool {
+    call::<Flag>("bioAvailable", serde_json::json!({})).is_ok_and(|f| f.value)
+}
+
+/// Odciski palców w telefonie zmieniły się, więc klucz przestał działać.
+pub const BIO_CHANGED: &str = "changed";
+
+#[derive(Serialize)]
+struct DataArgs<'a> {
+    data: &'a str,
+}
+
+#[derive(Deserialize)]
+struct BioOut {
+    /// Wynik albo `null`, a wtedy `why`: `cancel` (rezygnacja), `changed` (nowe odciski) lub komunikat systemu.
+    data: Option<String>,
+    why: Option<String>,
+}
+
+fn bio(cmd: &str, data: &str) -> Result<Option<String>, String> {
+    let r = call::<BioOut>(cmd, DataArgs { data })?;
+    match (r.data, r.why.as_deref()) {
+        (Some(d), _) => Ok(Some(d)),
+        (None, Some("cancel") | None) => Ok(None),
+        (None, Some(why)) => Err(why.to_string()),
+    }
+}
+
+/// Szyfruje dane nowym kluczem z Android Keystore, po przyłożeniu palca. `None` = rezygnacja.
+pub fn bio_seal(data: &str) -> Result<Option<String>, String> {
+    bio("bioSeal", data)
+}
+
+/// Odszyfrowuje dane z `bio_seal`, po przyłożeniu palca. `None` = rezygnacja.
+pub fn bio_open(data: &str) -> Result<Option<String>, String> {
+    bio("bioOpen", data)
+}
+
 /// Chowa aplikację bez jej zamykania.
 pub fn move_to_back() -> Result<(), String> {
     call::<serde_json::Value>("moveToBack", serde_json::json!({})).map(|_| ())

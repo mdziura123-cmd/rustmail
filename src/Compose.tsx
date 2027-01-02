@@ -82,7 +82,7 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
   const [bcc, setBcc] = useState(init.bcc);
   const [showCc, setShowCc] = useState(Boolean(init.cc || init.bcc));
   const [subject, setSubject] = useState(init.subject);
-  const [atts, setAtts] = useState<Att[]>([]);
+  const [atts, setAtts] = useState<Att[]>(init.atts ?? []);
   // Wersja robocza to numer wiadomości na serwerze; inny zapis (stara kopia z Gmaila) nie ma tu odpowiednika.
   const firstDraft = init.draftId && /^\d+$/.test(init.draftId) ? init.draftId : null;
   const [draftId, setDraftId] = useState<string | null>(firstDraft);
@@ -92,7 +92,7 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
   const [sending, setSending] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const html = useRef(init.html);
-  const dirty = useRef(false);
+  const dirty = useRef(Boolean(init.atts?.length));
   const saving = useRef(false);
   const draftRef = useRef<string | null>(firstDraft);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -146,7 +146,7 @@ export function Compose({ init, onSent, onQueued, onScheduled, onClose, from: fr
   // Kopia lokalna na wypadek awarii (bez załączników).
   useEffect(() => {
     if (!dirty.current) return;
-    const t = setTimeout(() => backup({ init: { ...init, draftId: draftRef.current }, to, cc, bcc, subject, html: html.current }), 1000);
+    const t = setTimeout(() => backup({ init: { ...init, atts: undefined, draftId: draftRef.current }, to, cc, bcc, subject, html: html.current }), 1000);
     return () => clearTimeout(t);
   }, [to, cc, bcc, subject, init]);
 

@@ -64,22 +64,27 @@ fn shared_new(dir: &Path, key: &str, ids: &[String]) -> std::io::Result<Option<V
     Ok(if first { None } else { Some(new) })
 }
 
-fn app_dir() -> &'static Mutex<Option<(PathBuf, bool)>> {
-    static D: OnceLock<Mutex<Option<(PathBuf, bool)>>> = OnceLock::new();
+fn app_dir() -> &'static Mutex<Option<(PathBuf, bool, bool)>> {
+    static D: OnceLock<Mutex<Option<(PathBuf, bool, bool)>>> = OnceLock::new();
     D.get_or_init(|| Mutex::new(None))
 }
 
-/// Aplikacja: katalog wspólny i to, czy proces w tle powiadamia, gdy jej nie widać.
-pub fn set_app_dir(dir: PathBuf, background: bool) {
+/// Aplikacja: katalog wspólny, czy proces w tle powiadamia, gdy jej nie widać, i czy wolno pokazywać treść.
+pub fn set_app_dir(dir: PathBuf, background: bool, content: bool) {
     if let Ok(mut d) = app_dir().lock() {
-        *d = Some((dir, background));
+        *d = Some((dir, background, content));
     }
+}
+
+/// Katalog wspólny i zgoda na pokazywanie treści; `None`, dopóki praca w tle nie jest ustawiona.
+pub fn app_dir_content() -> Option<(PathBuf, bool)> {
+    app_dir().lock().ok()?.as_ref().map(|(d, _, c)| (d.clone(), *c))
 }
 
 /// O których nowych wiadomościach ma powiadomić sama aplikacja. Na komputerze o wszystkich. Na telefonie pomija
 /// te, które ogłosił już proces w tle, a gdy aplikacji nie widać – zostawia mu wszystko.
 pub fn for_app(key: &str, unread: &[String], new: &[String]) -> Vec<String> {
-    let Some((dir, background)) = app_dir().lock().ok().and_then(|d| d.clone()) else { return new.to_vec() };
+    let Some((dir, background, _)) = app_dir().lock().ok().and_then(|d| d.clone()) else { return new.to_vec() };
     if background && !dir.join("visible").exists() {
         return Vec::new();
     }
@@ -127,10 +132,9 @@ fn build(mails: &[Mail], new: &[String], f: &Filters, content: bool, now: i64) -
     notify::build_text(&items, content).map(|(title, body)| Note { title, body })
 }
 
-async fn imap_mails(account: &str) -> Result<Vec<Mail>, String> {
-    Ok(imap_io::bg_unread(account)
-        .await?
-        .into_iter()
+fn to_mails(account: &str, rows: Vec<imap_io::Row>) -> Vec<Mail> {
+    rows.into_iter()
+        .filter(|r| r.unread)
         .map(|r| {
             let (_, addr) = mailtext::split_address(&r.from);
             Mail {
@@ -143,7 +147,7 @@ async fn imap_mails(account: &str) -> Result<Vec<Mail>, String> {
                 risky: false,
             }
         })
-        .collect())
+        .collect()
 }
 
 fn prepare_secrets(cfg: &Cfg) {
@@ -154,7 +158,9 @@ fn prepare_secrets(cfg: &Cfg) {
 
 pub async fn check(cfg: &Cfg) -> Report {
     let mut rep = Report::default();
-    if !cfg.notify {
+    let dir = Path::new(&cfg.dir);
+    let widget = crate::widget::on(dir);
+    if !cfg.notify && !widget {
         return rep;
     }
     prepare_secrets(cfg);
@@ -172,9 +178,22 @@ pub async fn check(cfg: &Cfg) -> Report {
         store,
     };
     let mut found: Vec<(String, String, Result<Vec<Mail>, String>)> = Vec::new();
-    for a in imap_io::imap_accounts().unwrap_or_default() {
-        let r = imap_mails(&a.email).await;
-        found.push((format!("i:{}", a.email), a.email, r));
+    let accounts: Vec<String> = imap_io::imap_accounts().unwrap_or_default().into_iter().map(|a| a.email).collect();
+    for email in &accounts {
+        let r = imap_io::bg_inbox(email, widget).await.map(|(rows, unseen)| {
+            if let Some(n) = unseen {
+                let items = rows.iter().map(|r| crate::widget::Item { from: notify::sender_name(&r.from), subject: r.subject.clone(), date_ms: r.date_ms, unread: r.unread });
+                // Widżet jest dodatkiem: błąd zapisu nie przeszkadza w powiadomieniach.
+                let _ = crate::widget::put(dir, email, n, items.collect(), cfg.content, &accounts);
+            }
+            to_mails(email, rows)
+        });
+        found.push((format!("i:{email}"), email.clone(), r));
+    }
+    if !cfg.notify {
+        // Powiadomienia wyłączone: sam widżet; nic nie jest oznaczane jako ogłoszone.
+        rep.error = found.into_iter().find_map(|(_, a, r)| r.err().map(|e| format!("{a}: {e}")));
+        return rep;
     }
     for (key, account, res) in found {
         match res {
@@ -379,7 +398,7 @@ mod tests {
         assert_eq!(for_app("i:a", &v(&["1"]), &v(&["1"])), v(&["1"]));
         let d = tmp("app");
         std::fs::create_dir_all(&d).unwrap();
-        set_app_dir(d.clone(), true);
+        set_app_dir(d.clone(), true, true);
         // Niewidoczna: nic nie ogłasza i niczego nie oznacza jako ogłoszone.
         assert!(for_app("i:a", &v(&["1"]), &v(&["1"])).is_empty());
         assert_eq!(shared_new(&d, "i:a", &v(&["1"])).unwrap(), None);

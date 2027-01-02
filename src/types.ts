@@ -246,6 +246,9 @@ export interface ImapRow { uid: number; from: string; subject: string; dateMs: n
 /** `offline`: lista z pamięci tego urządzenia, bo nie ma połączenia. */
 export interface ImapPage { rows: ImapRow[]; next: number | null; total: number; offline?: boolean }
 export interface ImapStart { folders: ImapFolder[]; folder: string; page: ImapPage; counts: { name: string; unseen: number }[] }
+/** Pliki i tekst przekazane z innej aplikacji na telefonie. */
+export interface SharedIn { text: string; subject: string; to: string; mailto: string; error: string; files: (OutAttachment & { size: number })[] }
+
 /** Wiadomość w dymku rozmowy. `msg` = null: za duża do podglądu, widać ją po otwarciu. */
 export interface TalkItem { folder: string; mine: boolean; uid: number; from: string; date_ms: number; msg: ImapMsg | null }
 
